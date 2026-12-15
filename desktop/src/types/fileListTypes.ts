@@ -1,7 +1,7 @@
 import { ConflictResolution } from "../components/dialogs/ConflictDialog";
 
 export type ClipboardItem = { paths: string[]; mode: "copy" | "cut" };
-export type SortKey = "name" | "size" | "modified" | "type" | "ext";
+export type SortKey = "name" | "size" | "modified" | "created" | "type" | "ext" | "permissions" | "git" | "tags";
 export type SortDir = "asc" | "desc";
 /** ファイル一覧の表示形式。
  *  "details" = 詳細表示（列付きのテーブル）/

@@ -6,6 +6,35 @@ shirube-filer は以下の Rust クレートを同梱しています。各ライ
 > libgit2（`libgit2-sys` が同梱する C ライブラリ）は GPLv2＋リンク例外で配布されます。
 > ソース: https://github.com/libgit2/libgit2 — 詳細は docs/development/oss-license-audit.md を参照。
 
+> llama.cpp / ggml（`llama-cpp-sys-2` が同梱しビルドする C/C++ ライブラリ。組み込みローカル AI の推論エンジン）は
+> MIT ライセンスで配布されます。ソース: https://github.com/ggml-org/llama.cpp
+> llama.cpp に同梱され一緒にビルドされる nlohmann/json（Copyright (c) 2013-2025 Niels Lohmann）と
+> cpp-httplib（Copyright (c) 2017 yhirose）も MIT ライセンス、sheredom/subprocess.h は Unlicense（パブリックドメイン）です。
+>
+> ```
+> MIT License
+>
+> Copyright (c) 2023-2026 The ggml authors
+>
+> Permission is hereby granted, free of charge, to any person obtaining a copy
+> of this software and associated documentation files (the "Software"), to deal
+> in the Software without restriction, including without limitation the rights
+> to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+> copies of the Software, and to permit persons to whom the Software is
+> furnished to do so, subject to the following conditions:
+>
+> The above copyright notice and this permission notice shall be included in all
+> copies or substantial portions of the Software.
+>
+> THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+> IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+> FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+> AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+> LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+> OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+> SOFTWARE.
+> ```
+
 {{#each overview}}
 - **{{{name}}}**: {{count}} crate(s)
 {{/each}}
@@ -20,7 +49,7 @@ shirube-filer は以下の Rust クレートを同梱しています。各ライ
 {{/each}}
 
 ```
-{{license_text}}
+{{{text}}}
 ```
 
 {{/each}}

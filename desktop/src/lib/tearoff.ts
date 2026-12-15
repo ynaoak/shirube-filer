@@ -159,11 +159,20 @@ export async function handleExternalTabDrop(tab: Tab): Promise<ExternalDropResul
   }
 
   // 何も無い場所に落とした → 新しいウィンドウを 1 ペーンで開く
+  return (await openTabInNewWindow(tab)) ? "newwindow" : "none";
+}
+
+/**
+ * タブ 1 枚だけを持つ新しいアプリウィンドウを開く。
+ * タブは `stash_tearoff` に預け、新ウィンドウ側が起動時に受け取る。
+ * @returns 開けたら true
+ */
+export async function openTabInNewWindow(tab: Tab): Promise<boolean> {
   const label = `main-${genId()}`;
   try {
     await invoke("stash_tearoff", { label, tab: JSON.stringify(tab) });
   } catch {
-    return "none";
+    return false;
   }
 
   try {
@@ -176,8 +185,8 @@ export async function handleExternalTabDrop(tab: Tab): Promise<ExternalDropResul
       decorations: false,
       focus: true,
     });
-    return "newwindow";
+    return true;
   } catch {
-    return "none";
+    return false;
   }
 }

@@ -127,6 +127,10 @@ pub struct FileEntry {
     pub size: u64,
     pub modified: Option<u64>,
     pub extension: Option<String>,
+    /// 作成日時（UNIX 秒）。取得できない FS・仮想パスでは None
+    pub created: Option<u64>,
+    /// Unix のパーミッション文字列（例: "rwxr-xr-x"）。Windows・仮想パスでは None
+    pub permissions: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -174,6 +178,10 @@ fn read_dir_blocking(path: String) -> Result<ReadDirResult, String> {
     if crate::mtp_commands::is_mtp_path(&path) {
         return crate::mtp_commands::read_dir(&path);
     }
+    // アーカイブ（zip / tar 系 / 7z）の中身は archive:// 仮想パスで列挙する。
+    if crate::archive_commands::is_archive_path(&path) {
+        return crate::archive_commands::read_dir_virtual(&path);
+    }
     let dir_path = if path.is_empty() {
         home_dir().ok_or("Could not determine home directory")?
     } else {
@@ -201,6 +209,13 @@ fn read_dir_blocking(path: String) -> Result<ReadDirResult, String> {
                     .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
                     .map(|d| d.as_secs())
             });
+            let created = metadata.as_ref().and_then(|m| {
+                m.created()
+                    .ok()
+                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                    .map(|d| d.as_secs())
+            });
+            let permissions = metadata.as_ref().and_then(permissions_string);
             let name = entry.file_name().to_string_lossy().to_string();
             let extension = Path::new(&name)
                 .extension()
@@ -216,6 +231,8 @@ fn read_dir_blocking(path: String) -> Result<ReadDirResult, String> {
                 size,
                 modified,
                 extension,
+                created,
+                permissions,
             }
         })
         .collect();
@@ -271,6 +288,10 @@ fn is_hidden_entry(name: &str, entry: &std::fs::DirEntry) -> bool {
 
 #[tauri::command(async)]
 pub fn get_file_metadata(path: String) -> Result<FileMetadata, String> {
+    // archive:// 仮想パスはアーカイブの一覧（キャッシュ）から返す。
+    if crate::archive_commands::is_archive_path(&path) {
+        return crate::archive_commands::entry_metadata(&path);
+    }
     let p = Path::new(&path);
     // Use symlink_metadata so we report on the link itself, not its target.
     let meta = std::fs::symlink_metadata(p).map_err(|e| e.to_string())?;
@@ -293,14 +314,7 @@ pub fn get_file_metadata(path: String) -> Result<FileMetadata, String> {
         .map(|n| n.to_string_lossy().to_string())
         .unwrap_or_default();
 
-    #[cfg(unix)]
-    let permissions = {
-        use std::os::unix::fs::PermissionsExt;
-        let mode = meta.permissions().mode();
-        Some(unix_mode_string(mode))
-    };
-    #[cfg(not(unix))]
-    let permissions: Option<String> = None;
+    let permissions = permissions_string(&meta);
 
     let is_hidden = {
         #[cfg(windows)]
@@ -329,6 +343,18 @@ pub fn get_file_metadata(path: String) -> Result<FileMetadata, String> {
         symlink_target,
         permissions,
     })
+}
+
+/// メタデータからパーミッション文字列（例: "rwxr-xr-x"）を作る。Unix 以外では None。
+#[cfg(unix)]
+fn permissions_string(meta: &std::fs::Metadata) -> Option<String> {
+    use std::os::unix::fs::PermissionsExt;
+    Some(unix_mode_string(meta.permissions().mode()))
+}
+
+#[cfg(not(unix))]
+fn permissions_string(_meta: &std::fs::Metadata) -> Option<String> {
+    None
 }
 
 #[cfg(unix)]
@@ -377,7 +403,7 @@ fn search_files_blocking(
     let max = if max_results == 0 { 200 } else { max_results };
     let mut results = Vec::new();
 
-    let walker = JWalkDir::new(&root)
+    let walker = JWalkDir::new(root)
         .skip_hidden(false)
         .follow_links(false)
         .process_read_dir(|_depth, _path, _state, children| {
@@ -445,6 +471,8 @@ fn search_files_blocking(
             size: if meta.is_file() { meta.len() } else { 0 },
             modified,
             extension,
+            created: None,
+            permissions: None,
         });
     }
 
@@ -470,27 +498,39 @@ pub async fn grep_files(
     validate_path(&root)?;
     let scans = state.inner().clone();
     tokio::task::spawn_blocking(move || {
-        grep_files_blocking(&scans, scan_token, root, pattern, max_results)
+        let guard = scans.begin(scan_token);
+        grep_core(Path::new(&root), &pattern, max_results, &|| guard.cancelled())
     })
     .await
     .map_err(|e| e.to_string())?
 }
 
-fn grep_files_blocking(
-    scans: &ScanState,
-    scan_token: Option<String>,
-    root: String,
-    pattern: String,
-    max_results: usize,
+/// grep の本体（Tauri 非依存）。大小無視の部分一致、`max == 0` は 200 件。
+/// `cancelled` が true を返したら `SCAN_CANCELLED` で打ち切る。
+pub fn grep_core(
+    root: &Path,
+    pattern: &str,
+    max: usize,
+    cancelled: &(dyn Fn() -> bool + Sync),
+) -> Result<Vec<GrepMatch>, String> {
+    grep_core_skipping(root, pattern, max, cancelled, &|_| false)
+}
+
+/// `grep_core` と同じだが、`skip_name` が true を返す名前のファイル・フォルダ（配下ごと）を探さない。
+pub fn grep_core_skipping(
+    root: &Path,
+    pattern: &str,
+    max: usize,
+    cancelled: &(dyn Fn() -> bool + Sync),
+    skip_name: &(dyn Fn(&str) -> bool + Sync),
 ) -> Result<Vec<GrepMatch>, String> {
     use std::io::{BufRead, BufReader};
-    let guard = scans.begin(scan_token);
 
     let pat = pattern.trim().to_lowercase();
     if pat.is_empty() {
         return Ok(vec![]);
     }
-    let max = if max_results == 0 { 200 } else { max_results };
+    let max = if max == 0 { 200 } else { max };
     let mut results = Vec::new();
 
     // Text file extensions to search
@@ -520,13 +560,20 @@ fn grep_files_blocking(
             });
         });
     for entry in walker.into_iter().flatten() {
-        if guard.cancelled() {
+        if cancelled() {
             return Err(SCAN_CANCELLED.to_string());
         }
         if entry.file_type().is_dir() || entry.depth() == 0 {
             continue;
         }
         let path = entry.path();
+        if path
+            .strip_prefix(root)
+            .map(|rel| rel.components().any(|c| skip_name(&c.as_os_str().to_string_lossy())))
+            .unwrap_or(true)
+        {
+            continue;
+        }
         let ext = path.extension().map(|x| x.to_string_lossy().to_lowercase());
         if !TEXT_EXTS.contains(&ext.as_deref().unwrap_or("")) {
             continue;
@@ -545,7 +592,7 @@ fn grep_files_blocking(
         .par_iter()
         .map(|path| {
             let mut local = Vec::new();
-            if guard.cancelled() {
+            if cancelled() {
                 return local;
             }
             if let Ok(file) = std::fs::File::open(path) {
@@ -568,7 +615,7 @@ fn grep_files_blocking(
         })
         .collect();
 
-    if guard.cancelled() {
+    if cancelled() {
         return Err(SCAN_CANCELLED.to_string());
     }
 
@@ -645,25 +692,30 @@ pub async fn get_disk_usage(
 ) -> Result<Vec<DiskEntry>, String> {
     validate_path(&path)?;
     let scans = state.inner().clone();
-    tokio::task::spawn_blocking(move || get_disk_usage_blocking(&scans, scan_token, path))
-        .await
-        .map_err(|e| e.to_string())?
+    tokio::task::spawn_blocking(move || {
+        let dir_path = Path::new(&path);
+        if !dir_path.is_dir() {
+            return Err(format!("ディレクトリではありません: {path}"));
+        }
+        let guard = scans.begin(scan_token);
+        disk_usage_core(dir_path, &|| guard.cancelled())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
-fn get_disk_usage_blocking(
-    scans: &ScanState,
-    scan_token: Option<String>,
-    path: String,
+/// 直下の子とその再帰サイズを大きい順に返す（Tauri 非依存）。
+pub fn disk_usage_core(
+    dir_path: &Path,
+    cancelled: &dyn Fn() -> bool,
 ) -> Result<Vec<DiskEntry>, String> {
-    let dir_path = Path::new(&path);
     if !dir_path.is_dir() {
-        return Err(format!("ディレクトリではありません: {path}"));
+        return Err(format!("ディレクトリではありません: {}", dir_path.display()));
     }
-    let guard = scans.begin(scan_token);
     let read = std::fs::read_dir(dir_path).map_err(|e| e.to_string())?;
     let mut entries: Vec<DiskEntry> = Vec::new();
     for entry in read.flatten() {
-        if guard.cancelled() {
+        if cancelled() {
             return Err(SCAN_CANCELLED.to_string());
         }
         let meta = match entry.metadata() {
@@ -679,7 +731,7 @@ fn get_disk_usage_blocking(
                 .into_iter()
                 .flatten()
             {
-                if guard.cancelled() {
+                if cancelled() {
                     return Err(SCAN_CANCELLED.to_string());
                 }
                 if e.file_type().is_file() {
@@ -723,42 +775,51 @@ pub async fn compare_dirs(
     validate_path(&left)?;
     validate_path(&right)?;
 
-    let left_clone = left.clone();
-    let right_clone = right.clone();
-
-    // Scan both directories in parallel on the blocking thread pool
-    let (left_map, right_map) = tokio::task::spawn_blocking(move || {
-        use std::collections::HashMap;
-
-        fn collect(base: &Path) -> HashMap<String, (u64, u64, bool)> {
-            let mut map = HashMap::new();
-            let walker = JWalkDir::new(base).skip_hidden(false).follow_links(false).into_iter();
-            for entry in walker.filter_map(|e| e.ok()) {
-                if let Ok(meta) = entry.metadata() {
-                    let rel = entry.path()
-                        .strip_prefix(base)
-                        .map(|p| p.to_string_lossy().replace('\\', "/"))
-                        .unwrap_or_default();
-                    if rel.is_empty() { continue; }
-                    let mtime = meta.modified().ok()
-                        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                        .map(|d| d.as_secs())
-                        .unwrap_or(0);
-                    let is_dir = meta.is_dir();
-                    let size = if is_dir { 0 } else { meta.len() };
-                    map.insert(rel, (size, mtime, is_dir));
-                }
-            }
-            map
-        }
-
-        rayon::join(
-            || collect(Path::new(&left_clone)),
-            || collect(Path::new(&right_clone)),
-        )
+    tokio::task::spawn_blocking(move || {
+        compare_dirs_core(Path::new(&left), Path::new(&right), &|done, total| {
+            let _ = window.emit(
+                "compare-progress",
+                serde_json::json!({ "done": done, "total": total }),
+            );
+        })
     })
     .await
-    .map_err(|e| e.to_string())?;
+    .map_err(|e| e.to_string())?
+}
+
+/// 2 つのディレクトリを相対パス・サイズ・更新時刻で再帰比較する（Tauri 非依存）。
+/// `on_progress(done, total)` は 500 件ごとに呼ばれる。
+pub fn compare_dirs_core(
+    left: &Path,
+    right: &Path,
+    on_progress: &dyn Fn(usize, usize),
+) -> Result<Vec<CompareDirEntry>, String> {
+    use std::collections::HashMap;
+
+    fn collect(base: &Path) -> HashMap<String, (u64, u64, bool)> {
+        let mut map = HashMap::new();
+        let walker = JWalkDir::new(base).skip_hidden(false).follow_links(false).into_iter();
+        for entry in walker.filter_map(|e| e.ok()) {
+            if let Ok(meta) = entry.metadata() {
+                let rel = entry.path()
+                    .strip_prefix(base)
+                    .map(|p| p.to_string_lossy().replace('\\', "/"))
+                    .unwrap_or_default();
+                if rel.is_empty() { continue; }
+                let mtime = meta.modified().ok()
+                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0);
+                let is_dir = meta.is_dir();
+                let size = if is_dir { 0 } else { meta.len() };
+                map.insert(rel, (size, mtime, is_dir));
+            }
+        }
+        map
+    }
+
+    // Scan both directories in parallel
+    let (left_map, right_map) = rayon::join(|| collect(left), || collect(right));
 
     let mut all_keys: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     all_keys.extend(left_map.keys().cloned());
@@ -787,9 +848,9 @@ pub async fn compare_dirs(
             is_dir: l.map(|v| v.2).or_else(|| r.map(|v| v.2)).unwrap_or(false),
         });
         done += 1;
-        // Emit progress every 500 entries
+        // Report progress every 500 entries
         if done % 500 == 0 {
-            let _ = window.emit("compare-progress", serde_json::json!({ "done": done, "total": total }));
+            on_progress(done, total);
         }
     }
     Ok(results)
@@ -929,7 +990,7 @@ pub struct VolumeInfo {
     pub total_bytes: u64,
     /// Free / available bytes (0 if unavailable)
     pub free_bytes: u64,
-    /// "fixed" | "removable" | "unknown"
+    /// "fixed" | "removable" | "unknown" | "wsl"
     pub kind: String,
 }
 
@@ -958,6 +1019,8 @@ pub fn list_volumes() -> Vec<VolumeInfo> {
             }
         })
         .collect();
+    #[cfg(windows)]
+    result.extend(wsl_volumes());
     // Sort: fixed drives first, then by path
     result.sort_by(|a, b| {
         let ak = if a.kind == "fixed" { 0 } else { 1 };
@@ -965,6 +1028,191 @@ pub fn list_volumes() -> Vec<VolumeInfo> {
         ak.cmp(&bk).then(a.path.cmp(&b.path))
     });
     result
+}
+
+#[cfg(windows)]
+fn wsl_volumes() -> Vec<VolumeInfo> {
+    use windows::core::{w, PCWSTR, PWSTR};
+    use windows::Win32::System::Registry::{
+        RegCloseKey, RegEnumKeyExW, RegGetValueW, RegOpenKeyExW, HKEY, HKEY_CURRENT_USER,
+        KEY_READ, RRF_RT_REG_SZ,
+    };
+
+    let mut lxss = HKEY::default();
+    // インストール済みの名前をユーザー別の登録情報から取得し、一覧表示で WSL を起動しない。
+    let status = unsafe {
+        RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            w!("Software\\Microsoft\\Windows\\CurrentVersion\\Lxss"),
+            None,
+            KEY_READ,
+            &mut lxss,
+        )
+    };
+    if status.is_err() {
+        return Vec::new();
+    }
+
+    let mut volumes = Vec::new();
+    for index in 0.. {
+        // レジストリのサブキー名は最大 255 UTF-16 コード単位。
+        let mut key = [0u16; 256];
+        let mut key_len = key.len() as u32;
+        let status = unsafe {
+            RegEnumKeyExW(
+                lxss, index, Some(PWSTR(key.as_mut_ptr())), &mut key_len, None, None, None, None,
+            )
+        };
+        if status.is_err() {
+            break;
+        }
+
+        let mut name = [0u16; 256];
+        let mut bytes = std::mem::size_of_val(&name) as u32;
+        let status = unsafe {
+            RegGetValueW(
+                lxss, PCWSTR(key.as_ptr()), w!("DistributionName"), RRF_RT_REG_SZ,
+                None, Some(name.as_mut_ptr().cast()), Some(&mut bytes),
+            )
+        };
+        if status.is_err() {
+            continue;
+        }
+
+        let end = name.iter().position(|&unit| unit == 0).unwrap_or(name.len());
+        let Ok(label) = String::from_utf16(&name[..end]) else {
+            continue;
+        };
+        if label.is_empty() || label == "." || label == ".." || label.contains(['\\', '/', ':']) {
+            continue;
+        }
+        volumes.push(VolumeInfo {
+            path: format!(r"\\wsl.localhost\{label}\"),
+            label,
+            total_bytes: 0,
+            free_bytes: 0,
+            kind: "wsl".into(),
+        });
+    }
+    let _ = unsafe { RegCloseKey(lxss) };
+    volumes
+}
+
+/// 既定の WSL ディストリビューション名を登録情報から読む（WSL は起動しない）。
+#[cfg(windows)]
+fn default_wsl_distro() -> Option<String> {
+    use windows::core::{w, PCWSTR};
+    use windows::Win32::System::Registry::{
+        RegCloseKey, RegGetValueW, RegOpenKeyExW, HKEY, HKEY_CURRENT_USER, KEY_READ, RRF_RT_REG_SZ,
+    };
+
+    let mut lxss = HKEY::default();
+    let status = unsafe {
+        RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            w!("Software\\Microsoft\\Windows\\CurrentVersion\\Lxss"),
+            None,
+            KEY_READ,
+            &mut lxss,
+        )
+    };
+    if status.is_err() {
+        return None;
+    }
+    let read = |subkey: PCWSTR, value: PCWSTR| -> Option<String> {
+        let mut buf = [0u16; 256];
+        let mut bytes = std::mem::size_of_val(&buf) as u32;
+        let status = unsafe {
+            RegGetValueW(
+                lxss, subkey, value, RRF_RT_REG_SZ,
+                None, Some(buf.as_mut_ptr().cast()), Some(&mut bytes),
+            )
+        };
+        if status.is_err() {
+            return None;
+        }
+        let end = buf.iter().position(|&unit| unit == 0).unwrap_or(buf.len());
+        String::from_utf16(&buf[..end]).ok().filter(|s| !s.is_empty())
+    };
+    // 既定は GUID で記録され、名前はその GUID のサブキーにある。
+    let name = read(PCWSTR::null(), w!("DefaultDistribution")).and_then(|guid| {
+        let guid: Vec<u16> = guid.encode_utf16().chain(std::iter::once(0)).collect();
+        read(PCWSTR(guid.as_ptr()), w!("DistributionName"))
+    });
+    let _ = unsafe { RegCloseKey(lxss) };
+    name.filter(|n| n != "." && n != ".." && !n.contains(['\\', '/', ':']))
+}
+
+/// Linux 形式のパス（"/home/user" など）を Windows から開けるパスに変える。
+/// - "/mnt/c/Users" のように WSL から見た Windows のドライブは "C:\Users" に戻す。
+/// - それ以外は既定のディストリビューションの共有パス "\\wsl.localhost\<名前>\..." にする。
+/// 変換の対象でなければ None。
+#[cfg_attr(not(windows), allow(dead_code))]
+fn linux_path_to_windows(path: &str, distro: Option<&str>) -> Option<String> {
+    // "/" で始まり、ネットワーク形式（"//server"）ではないものだけが対象。
+    if !path.starts_with('/') || path.starts_with("//") {
+        return None;
+    }
+    let parts: Vec<&str> = path.split('/').filter(|p| !p.is_empty()).collect();
+    if parts.len() >= 2 && parts[0] == "mnt" {
+        let drive = parts[1];
+        if drive.len() == 1 && drive.as_bytes()[0].is_ascii_alphabetic() {
+            return Some(format!("{}:\\{}", drive.to_ascii_uppercase(), parts[2..].join("\\")));
+        }
+    }
+    let distro = distro?;
+    Some(format!(r"\\wsl.localhost\{}\{}", distro, parts.join("\\")))
+}
+
+/// パス入力欄に打たれたパスを、この OS で開ける形に直す。
+/// Windows では Linux 形式のパスを WSL の共有パス（または元のドライブ）に変える。
+/// 他の OS や変換対象でない入力はそのまま返す。
+#[tauri::command(async)]
+pub fn resolve_input_path(path: String) -> String {
+    #[cfg(windows)]
+    {
+        let trimmed = path.trim();
+        // /mnt/c/... は登録情報を読まずに変換できる。
+        let distro = if trimmed.starts_with("/mnt/") { None } else { default_wsl_distro() };
+        if let Some(converted) = linux_path_to_windows(trimmed, distro.as_deref()) {
+            return converted;
+        }
+    }
+    path
+}
+
+#[cfg(test)]
+mod linux_path_tests {
+    use super::linux_path_to_windows;
+
+    #[test]
+    fn mnt_drive_goes_back_to_windows_drive() {
+        assert_eq!(linux_path_to_windows("/mnt/c/Users/a", None).as_deref(), Some(r"C:\Users\a"));
+        assert_eq!(linux_path_to_windows("/mnt/d", Some("Ubuntu")).as_deref(), Some(r"D:\"));
+    }
+
+    #[test]
+    fn other_paths_go_to_default_distro_share() {
+        assert_eq!(
+            linux_path_to_windows("/home/user/日本語 フォルダ/", Some("Ubuntu-24.04")).as_deref(),
+            Some(r"\\wsl.localhost\Ubuntu-24.04\home\user\日本語 フォルダ")
+        );
+        assert_eq!(linux_path_to_windows("/", Some("Ubuntu")).as_deref(), Some(r"\\wsl.localhost\Ubuntu\"));
+        // /mnt 配下でもドライブ文字でなければディストリビューション側。
+        assert_eq!(
+            linux_path_to_windows("/mnt/wsl", Some("Ubuntu")).as_deref(),
+            Some(r"\\wsl.localhost\Ubuntu\mnt\wsl")
+        );
+    }
+
+    #[test]
+    fn non_linux_paths_are_left_alone() {
+        assert_eq!(linux_path_to_windows(r"C:\Users", Some("Ubuntu")), None);
+        assert_eq!(linux_path_to_windows("//server/share", Some("Ubuntu")), None);
+        assert_eq!(linux_path_to_windows(r"\\wsl.localhost\Ubuntu", Some("Ubuntu")), None);
+        // 既定のディストリビューションが無ければ変換しない。
+        assert_eq!(linux_path_to_windows("/home/user", None), None);
+    }
 }
 
 /// ドライブ（USB メモリ・外付け HDD・スマートフォン等）の抜き差しを OS
@@ -1121,15 +1369,293 @@ pub fn open_with_app(file_path: String, app_path: String) -> Result<(), String> 
     validate_path(&file_path)?;
     // Windows: .bat / .cmd は CreateProcess で直接起動できないため cmd /c を挟む。
     let lower = app_path.to_lowercase();
-    let mut cmd = if cfg!(target_os = "windows") && (lower.ends_with(".bat") || lower.ends_with(".cmd")) {
+    // macOS: .app バンドルはディレクトリなので直接 exec できず、open -a 経由で起動する。
+    let is_mac_app_bundle = cfg!(target_os = "macos")
+        && lower.trim_end_matches('/').ends_with(".app");
+    let mut cmd = if is_mac_app_bundle {
+        let mut c = std::process::Command::new("open");
+        c.arg("-a").arg(&app_path).arg(&file_path);
+        c
+    } else if cfg!(target_os = "windows") && (lower.ends_with(".bat") || lower.ends_with(".cmd")) {
         let mut c = std::process::Command::new("cmd");
-        c.arg("/c").arg(&app_path);
+        c.arg("/c").arg(&app_path).arg(&file_path);
         c
     } else {
-        std::process::Command::new(&app_path)
+        let mut c = std::process::Command::new(&app_path);
+        c.arg(&file_path);
+        c
     };
-    cmd.arg(&file_path)
-        .spawn()
+    cmd.spawn()
         .map_err(|e| format!("起動失敗 ({}): {}", app_path, e))?;
     Ok(())
+}
+
+/// 指定ディレクトリで外部ターミナルを起動する。
+///
+/// 受け取るのは実行ファイルのパスと作業ディレクトリのみで、任意のコマンド文字列は
+/// 一切受け付けない（`sh -c` / `cmd /c` に文字列を渡すことは絶対にしない）。これは
+/// Microsoft Store のポリシー対応上の要点であり、変更してはならない。
+#[tauri::command(async)]
+pub fn open_external_terminal(
+    dir_path: String,
+    terminal: Option<String>,
+    shell: Option<String>,
+) -> Result<(), String> {
+    validate_path(&dir_path)?;
+    let dir = Path::new(&dir_path);
+    if !dir.is_dir() {
+        return Err(format!("ディレクトリが見つかりません: {}", dir_path));
+    }
+
+    let terminal = terminal.filter(|s| !s.trim().is_empty());
+    // shell は Windows の「ターミナル未指定」時にだけ使う（コンソールで起動するシェル）。
+    #[cfg_attr(not(windows), allow(unused_variables))]
+    let shell = shell.filter(|s| !s.trim().is_empty());
+
+    #[cfg(windows)]
+    {
+        let is_wt = |p: &str| {
+            Path::new(p)
+                .file_name()
+                .map(|n| n.to_string_lossy().eq_ignore_ascii_case("wt.exe"))
+                .unwrap_or(false)
+        };
+
+        // terminal 未指定でも、シェル設定が wt.exe ならターミナル指定として扱う。
+        let terminal = terminal.or_else(|| shell.clone().filter(|s| is_wt(s)));
+
+        return match terminal {
+            Some(term) if is_wt(&term) => {
+                // 末尾の区切り文字は -d の引数のクォートを壊しうるので落とす（ドライブルート除く）。
+                let mut d = dir_path.clone();
+                while d.len() > 3 && (d.ends_with('\\') || d.ends_with('/')) {
+                    d.pop();
+                }
+                std::process::Command::new(&term)
+                    .args(["-w", "new", "-d"])
+                    .arg(&d)
+                    .spawn()
+                    .map(|_| ())
+                    .map_err(|e| format!("起動失敗 ({}): {}", term, e))
+            }
+            Some(term) => spawn_in_new_console(&term, &dir_path),
+            None => {
+                let shell_path = shell.unwrap_or_else(|| {
+                    std::env::var("COMSPEC").unwrap_or_else(|_| "cmd.exe".to_string())
+                });
+                spawn_in_new_console(&shell_path, &dir_path)
+            }
+        };
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        // .app バンドルはディレクトリなので直接 exec できず、必ず `open -a` 経由で起動する。
+        let app = terminal.unwrap_or_else(|| "Terminal".to_string());
+        std::process::Command::new("open")
+            .arg("-a")
+            .arg(&app)
+            .arg(&dir_path)
+            .spawn()
+            .map_err(|e| format!("起動失敗 (open): {}", e))?;
+        return Ok(());
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        if let Some(term) = terminal {
+            std::process::Command::new(&term)
+                .current_dir(&dir_path)
+                .spawn()
+                .map_err(|e| format!("起動失敗 ({}): {}", term, e))?;
+            return Ok(());
+        }
+
+        const CANDIDATES: [&str; 5] = [
+            "x-terminal-emulator",
+            "gnome-terminal",
+            "konsole",
+            "xfce4-terminal",
+            "xterm",
+        ];
+        for candidate in CANDIDATES {
+            if std::process::Command::new(candidate)
+                .current_dir(&dir_path)
+                .spawn()
+                .is_ok()
+            {
+                return Ok(());
+            }
+        }
+        return Err("利用可能なターミナルが見つかりませんでした".to_string());
+    }
+
+    #[allow(unreachable_code)]
+    Err("このプラットフォームでは外部ターミナルの起動に対応していません".to_string())
+}
+
+/// 指定ディレクトリを OS のファイルマネージャー（Explorer / Finder / 既定のファイラ）で開く。
+/// 引数として渡すのはパスのみで、シェル経由の文字列実行はしない。
+#[tauri::command(async)]
+pub fn open_in_file_manager(dir_path: String) -> Result<(), String> {
+    validate_path(&dir_path)?;
+    if !Path::new(&dir_path).is_dir() {
+        return Err(format!("ディレクトリが見つかりません: {}", dir_path));
+    }
+
+    // explorer は `/` 区切りのパスを解釈できず「ドキュメント」を開いてしまうため `\` に揃える。
+    #[cfg(windows)]
+    let dir_path = dir_path.replace('/', "\\");
+    #[cfg(windows)]
+    let prog = "explorer";
+    #[cfg(target_os = "macos")]
+    let prog = "open";
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let prog = "xdg-open";
+
+    // explorer.exe は成功時でも終了コード 1 を返すため、終了を待たず起動エラーだけを扱う。
+    // ドライブルート（`C:\`）の末尾バックスラッシュは落とさない（落とすと別の場所が開く）。
+    std::process::Command::new(prog)
+        .arg(&dir_path)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("起動失敗 ({}): {}", prog, e))
+}
+
+/// 実行ファイル `exe` を作業ディレクトリ `dir` で「新しいコンソール」付きで起動する（Windows）。
+///
+/// `std::process::Command` を使わない理由: このアプリは windows_subsystem = "windows" で
+/// 標準ハンドルを持たないが、std の Command は常に STARTF_USESTDHANDLES を付けて親の
+/// （無効な）標準ハンドルを子へ渡す。そのためコンソールアプリの子が無効な stdio で
+/// 即終了し、ウィンドウが出ない。ここでは STARTF_USESTDHANDLES を付けず
+/// bInheritHandles = false で CreateProcessW を直接呼ぶ。新しいコンソールは OS が
+/// 「既定のターミナル アプリケーション」設定（conhost / Windows Terminal）に引き渡す。
+/// 受け取るのは実行ファイルのパスのみで、コマンド文字列は一切渡さない。
+#[cfg(windows)]
+fn spawn_in_new_console(exe: &str, dir: &str) -> Result<(), String> {
+    use windows::core::{PCWSTR, PWSTR};
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Threading::{
+        CreateProcessW, CREATE_NEW_CONSOLE, CREATE_UNICODE_ENVIRONMENT, PROCESS_INFORMATION,
+        STARTUPINFOW,
+    };
+
+    let wide = |s: &str| -> Vec<u16> { s.encode_utf16().chain(std::iter::once(0)).collect() };
+
+    let dir_w = wide(dir);
+    // lpCommandLine は書き込み可能なバッファが必要。実行ファイルのパスだけをクォートして渡す。
+    // lpApplicationName は PATH 検索をしないため null にし、"pwsh.exe" のような
+    // ファイル名だけの指定でもコマンドラインの先頭トークンから解決させる。
+    let mut cmdline_w = wide(&format!("\"{}\"", exe.trim_matches('"')));
+
+    let si = STARTUPINFOW {
+        cb: std::mem::size_of::<STARTUPINFOW>() as u32,
+        ..Default::default()
+    };
+    let mut pi = PROCESS_INFORMATION::default();
+
+    unsafe {
+        CreateProcessW(
+            PCWSTR::null(),
+            Some(PWSTR(cmdline_w.as_mut_ptr())),
+            None,
+            None,
+            false,
+            CREATE_NEW_CONSOLE | CREATE_UNICODE_ENVIRONMENT,
+            None,
+            PCWSTR(dir_w.as_ptr()),
+            &si,
+            &mut pi,
+        )
+        .map_err(|e| format!("起動失敗 ({}): {}", exe, e))?;
+        let _ = CloseHandle(pi.hProcess);
+        let _ = CloseHandle(pi.hThread);
+    }
+    Ok(())
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::permissions_string;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn permissions_string_formats_unix_mode() {
+        let dir = std::env::temp_dir().join(format!("kf-perm-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("f.txt");
+        std::fs::write(&file, b"x").unwrap();
+
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let meta = std::fs::metadata(&file).unwrap();
+        assert_eq!(permissions_string(&meta).as_deref(), Some("rwxr-xr-x"));
+
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let meta = std::fs::metadata(&file).unwrap();
+        assert_eq!(permissions_string(&meta).as_deref(), Some("rw-r--r--"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    use super::{compare_dirs_core, disk_usage_core, grep_core};
+
+    fn tmp(tag: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("kf-core-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn compare_dirs_core_reports_all_statuses() {
+        let root = tmp("cmp");
+        let (l, r) = (root.join("l"), root.join("r"));
+        std::fs::create_dir_all(&l).unwrap();
+        std::fs::create_dir_all(&r).unwrap();
+        std::fs::write(l.join("same.txt"), b"abc").unwrap();
+        std::fs::write(r.join("same.txt"), b"abc").unwrap();
+        std::fs::write(l.join("mod.txt"), b"abc").unwrap();
+        std::fs::write(r.join("mod.txt"), b"abcdef").unwrap();
+        std::fs::write(l.join("lonly.txt"), b"x").unwrap();
+        std::fs::write(r.join("ronly.txt"), b"x").unwrap();
+        // 更新時刻を揃えて identical を確実にする
+        let t = std::fs::metadata(l.join("same.txt")).unwrap().modified().unwrap();
+        std::fs::File::options().write(true).open(r.join("same.txt")).unwrap().set_modified(t).unwrap();
+
+        let res = compare_dirs_core(&l, &r, &|_, _| {}).unwrap();
+        let st = |name: &str| res.iter().find(|e| e.relative_path == name).unwrap().status.clone();
+        assert_eq!(st("same.txt"), "identical");
+        assert_eq!(st("mod.txt"), "modified");
+        assert_eq!(st("lonly.txt"), "left_only");
+        assert_eq!(st("ronly.txt"), "right_only");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn disk_usage_core_sums_recursively_largest_first() {
+        let root = tmp("du");
+        std::fs::create_dir_all(root.join("sub/deep")).unwrap();
+        std::fs::write(root.join("sub/a.bin"), vec![0u8; 100]).unwrap();
+        std::fs::write(root.join("sub/deep/b.bin"), vec![0u8; 200]).unwrap();
+        std::fs::write(root.join("small.bin"), vec![0u8; 10]).unwrap();
+        let res = disk_usage_core(&root, &|| false).unwrap();
+        assert_eq!(res.len(), 2);
+        assert_eq!((res[0].name.as_str(), res[0].size, res[0].is_dir), ("sub", 300, true));
+        assert_eq!((res[1].name.as_str(), res[1].size, res[1].is_dir), ("small.bin", 10, false));
+        assert!(disk_usage_core(&root, &|| true).is_err());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn grep_core_case_insensitive_and_capped() {
+        let root = tmp("grep");
+        std::fs::write(root.join("a.txt"), "Hello World\nnothing\nhello again\n").unwrap();
+        std::fs::write(root.join("b.bin"), "hello binary\n").unwrap();
+        let res = grep_core(&root, "HELLO", 0, &|| false).unwrap();
+        assert_eq!(res.len(), 2);
+        assert_eq!((res[0].line_number, res[1].line_number), (1, 3));
+        assert_eq!(grep_core(&root, "hello", 1, &|| false).unwrap().len(), 1);
+        assert!(grep_core(&root, "  ", 5, &|| false).unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

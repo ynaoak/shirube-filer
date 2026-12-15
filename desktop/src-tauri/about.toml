@@ -27,4 +27,5 @@ accepted = [
   "BSL-1.0",
   "MPL-2.0",
   "CDLA-Permissive-2.0",
+  "bzip2-1.0.6",        # libbzip2 ライセンス（BSD 系の寛容ライセンス）。pure-Rust の libbz2-rs-sys（bzip2 0.6）
 ]

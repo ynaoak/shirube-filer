@@ -1,5 +1,5 @@
 import { createContext, useContext } from "react";
-import type { ViewMode } from "../types/fileListTypes";
+import type { SortKey, ViewMode } from "../types/fileListTypes";
 
 export type ClipboardStatus = {
   count: number;
@@ -30,7 +30,7 @@ export type StatusInfo = {
   /** Current view mode of the active pane. */
   viewMode: ViewMode | null;
   /** Current sort indicator. */
-  sortKey: "name" | "size" | "modified" | "ext" | "type" | null;
+  sortKey: SortKey | null;
   sortDir: "asc" | "desc" | null;
 };
 

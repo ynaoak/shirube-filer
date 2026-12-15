@@ -26,6 +26,8 @@ const file = (over: Partial<FileEntry> = {}): FileEntry => ({
   size: 100,
   modified: 0,
   extension: "txt",
+  created: null,
+  permissions: null,
   ...over,
 });
 

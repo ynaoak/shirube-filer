@@ -18,6 +18,25 @@ type IndexStatus = {
   count: number;
   indexedAt: number | null;
   roots: string[];
+  /** 起動時に前回保存したインデックスを復元したか */
+  loadedFromCache: boolean;
+  /** ルートの変更を監視中か */
+  watching: boolean;
+  /** 変更が多すぎて追随しきれなかった（再構築を推奨） */
+  stale: boolean;
+  /** 最後に増分更新を反映した時刻（UNIX 秒） */
+  lastUpdated: number | null;
+};
+
+const EMPTY_STATUS: IndexStatus = {
+  building: false,
+  count: 0,
+  indexedAt: null,
+  roots: [],
+  loadedFromCache: false,
+  watching: false,
+  stale: false,
+  lastUpdated: null,
 };
 
 type Props = {
@@ -48,7 +67,7 @@ export default function IndexSearchPanel({ currentPath, onNavigate, onOpenFile, 
   const [results, setResults] = useState<IndexHit[]>([]);
   const [loading, setLoading] = useState(false);
   const [searched, setSearched] = useState(false);
-  const [status, setStatus] = useState<IndexStatus>({ building: false, count: 0, indexedAt: null, roots: [] });
+  const [status, setStatus] = useState<IndexStatus>(EMPTY_STATUS);
   const [progress, setProgress] = useState<number | null>(null);
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -62,6 +81,10 @@ export default function IndexSearchPanel({ currentPath, onNavigate, onOpenFile, 
           count: s.count ?? 0,
           indexedAt: s.indexedAt ?? null,
           roots: s.roots ?? [],
+          loadedFromCache: !!s.loadedFromCache,
+          watching: !!s.watching,
+          stale: !!s.stale,
+          lastUpdated: s.lastUpdated ?? null,
         });
       }
     } catch {
@@ -73,7 +96,7 @@ export default function IndexSearchPanel({ currentPath, onNavigate, onOpenFile, 
     refreshStatus();
   }, [refreshStatus]);
 
-  // Subscribe to backend index events (progress / done).
+  // Subscribe to backend index events (progress / done / loaded / updated / stale).
   useEffect(() => {
     const unlistens: Array<() => void> = [];
     let active = true;
@@ -83,11 +106,15 @@ export default function IndexSearchPanel({ currentPath, onNavigate, onOpenFile, 
         setProgress(null);
         refreshStatus();
       });
+      // 起動時の復元・監視による増分更新・取りこぼし（stale）はステータス表示だけ更新する
+      const others = await Promise.all(
+        ["index:loaded", "index:updated", "index:stale"].map((name) => listen<number>(name, () => refreshStatus())),
+      );
+      const all = [p, d, ...others];
       if (active) {
-        unlistens.push(p, d);
+        unlistens.push(...all);
       } else {
-        p();
-        d();
+        all.forEach((fn) => fn());
       }
     })();
     return () => {
@@ -203,16 +230,35 @@ export default function IndexSearchPanel({ currentPath, onNavigate, onOpenFile, 
 
       {/* Status / index controls */}
       <div
-        className="flex items-center gap-2 px-3 py-1.5 border-b shrink-0"
+        className="flex flex-wrap items-center gap-x-2 gap-y-0.5 px-3 py-1.5 border-b shrink-0"
         style={{ backgroundColor: "var(--kf-bg-secondary)", borderColor: "var(--kf-border-soft)", color: "var(--kf-text-muted)" }}
       >
-        <span className="flex-1 truncate">
-          {status.building || progress !== null
-            ? t("indexSearch.building", { count: progress != null ? progress.toLocaleString() : "" })
-            : status.count > 0
-              ? t("indexSearch.status", { count: status.count.toLocaleString(), time: formatTime(status.indexedAt) })
-              : t("indexSearch.notBuilt")}
-        </span>
+        {(() => {
+          const busy = status.building || progress !== null;
+          const parts = [
+            busy
+              ? t("indexSearch.building", { count: progress != null ? progress.toLocaleString() : "" })
+              : status.count > 0
+                ? t("indexSearch.status", { count: status.count.toLocaleString(), time: formatTime(status.indexedAt) })
+                : t("indexSearch.notBuilt"),
+          ];
+          if (!busy && status.count > 0 && status.loadedFromCache) parts.push(t("indexSearch.restoredFromCache"));
+          if (!busy && status.lastUpdated) parts.push(t("indexSearch.lastUpdated", { time: formatTime(status.lastUpdated) }));
+          const text = parts.join(" · ");
+          return (
+            <span className="flex-1 min-w-0 truncate" title={text}>
+              {text}
+            </span>
+          );
+        })()}
+        {status.watching && !status.building && progress === null && (
+          <span
+            className="shrink-0 px-1 rounded"
+            style={{ fontSize: 10, color: "var(--kf-accent)", border: "1px solid var(--kf-border)" }}
+          >
+            {t("indexSearch.watching")}
+          </span>
+        )}
         <button
           onClick={buildIndex}
           disabled={status.building || progress !== null}
@@ -226,6 +272,11 @@ export default function IndexSearchPanel({ currentPath, onNavigate, onOpenFile, 
           <Icon name="refresh" size={12} />
           {status.count > 0 ? t("indexSearch.rebuild") : t("indexSearch.build")}
         </button>
+        {status.stale && !status.building && progress === null && (
+          <span className="w-full truncate" style={{ color: "var(--kf-warning)" }} title={t("indexSearch.staleHint")}>
+            {t("indexSearch.staleHint")}
+          </span>
+        )}
       </div>
 
       {/* Results */}

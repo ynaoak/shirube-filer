@@ -23,6 +23,7 @@ allow = [
   "BSL-1.0",
   "MPL-2.0",            # 弱コピーレフト（ファイル単位）。未改変利用のため自社コード公開は不要
   "CDLA-Permissive-2.0",
+  "bzip2-1.0.6",        # libbzip2 ライセンス（BSD 系の寛容ライセンス）。pure-Rust の libbz2-rs-sys（bzip2 0.6）
 ]
 confidence-threshold = 0.9
 # 自社の未公開クレート（publish = false）はライセンス検査の対象外にする。
@@ -31,6 +32,8 @@ private = { ignore = true }
 # 注: libgit2（GPLv2＋リンク例外）は libgit2-sys が vendored する C ライブラリで、
 # クレートの license フィールドは MIT/Apache のため cargo-deny は検知しない。
 # これは docs/development/oss-license-audit.md に整理済みで、THIRD-PARTY-NOTICES で表記する。
+# 同様に llama-cpp-sys-2 が同梱してビルドする llama.cpp / ggml（MIT）とその vendor（nlohmann/json・
+# cpp-httplib = MIT、sheredom/subprocess.h = Unlicense）も検知対象外のため、about.hbs の冒頭で表記する。
 
 [bans]
 # ライセンス検査が主目的のため重複バージョンは許容（check licenses では未評価）。

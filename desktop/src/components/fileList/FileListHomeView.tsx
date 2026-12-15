@@ -9,7 +9,7 @@ import { useVolumesChanged } from "../../lib/volumeWatch";
 export type HomeVolume = {
   path: string;
   label: string;
-  kind: "fixed" | "removable" | "unknown";
+  kind: "fixed" | "removable" | "unknown" | "wsl";
 };
 
 type Props = {
@@ -149,9 +149,9 @@ export default function FileListHomeView({ volumes, bookmarks, recent, onNavigat
             return (
               <Tile
                 key={vol.path}
-                icon={vol.kind === "removable" ? "usb" : "storage"}
+                icon={vol.kind === "wsl" ? "terminal" : vol.kind === "removable" ? "usb" : "storage"}
                 title={title}
-                subtitle={vol.label ? vol.path : undefined}
+                subtitle={vol.kind === "wsl" ? "WSL" : vol.label ? vol.path : undefined}
                 onClick={() => onNavigate(vol.path)}
               />
             );

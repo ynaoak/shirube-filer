@@ -11,6 +11,8 @@ export type PreviewType = "auto" | "text" | "image" | "video" | "audio" | "pdf" 
 export type UiSettings = {
   showHiddenFiles: boolean;
   terminalShell: string;
+  /** 「外部ターミナルで開く」で使うターミナル（実行ファイル / .app パス）。空ならOSの既定 */
+  externalTerminal: string;
   language: Language;
   /** 拡張子（ドットなし小文字）→ プレビュータイプのオーバーライド */
   previewExtConfig: Record<string, PreviewType>;
@@ -64,6 +66,7 @@ function readSettings(): UiSettings {
       return {
         showHiddenFiles: parsed.showHiddenFiles ?? false,
         terminalShell: parsed.terminalShell ?? "",
+        externalTerminal: parsed.externalTerminal ?? "",
         language: parsed.language ?? savedLang,
         previewExtConfig: parsed.previewExtConfig ?? {},
         showColumnDividers: parsed.showColumnDividers ?? false,
@@ -84,13 +87,14 @@ function readSettings(): UiSettings {
   } catch {
     // ignore
   }
-  return { showHiddenFiles: false, terminalShell: "", language: savedLang, previewExtConfig: {}, showColumnDividers: false, showRowDividers: false, autoShowPreview: false, autoShowTaskPanel: true, autoCalcDirSizes: false, fileAssociations: {}, followOsAccent: false, codePreviewTheme: "dark", markdownPreviewTheme: "app", codeHighlightColors: {}, customCodeTheme: null, syncHistoryLimit: 10000, iconSet: "material" };
+  return { showHiddenFiles: false, terminalShell: "", externalTerminal: "", language: savedLang, previewExtConfig: {}, showColumnDividers: false, showRowDividers: false, autoShowPreview: false, autoShowTaskPanel: true, autoCalcDirSizes: false, fileAssociations: {}, followOsAccent: false, codePreviewTheme: "dark", markdownPreviewTheme: "app", codeHighlightColors: {}, customCodeTheme: null, syncHistoryLimit: 10000, iconSet: "material" };
 }
 
 function mergeSettings(base: UiSettings, override: Partial<UiSettings>): UiSettings {
   return {
     showHiddenFiles: override.showHiddenFiles ?? base.showHiddenFiles,
     terminalShell: override.terminalShell ?? base.terminalShell,
+    externalTerminal: override.externalTerminal ?? base.externalTerminal,
     language: override.language ?? base.language,
     previewExtConfig: { ...base.previewExtConfig, ...(override.previewExtConfig ?? {}) },
     showColumnDividers: override.showColumnDividers ?? base.showColumnDividers,

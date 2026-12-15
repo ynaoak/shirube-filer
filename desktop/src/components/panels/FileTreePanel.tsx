@@ -4,6 +4,7 @@ import { invoke } from "@tauri-apps/api/core";
 import Icon from "../common/Icon";
 import { APP_EVENTS } from "../../lib/appEvents";
 import { ReadDirResult } from "../../types/fs";
+import { normalizeTreePath, splitTreePath, treeAncestor } from "../../lib/treePath";
 
 type VolumeInfo = { path: string; label: string; kind: string };
 
@@ -21,19 +22,6 @@ type Props = {
   /** When true, hides the header and resize handle — width is controlled by parent. */
   controlled?: boolean;
 };
-
-/** Split a path into its segments (handles both / and \). */
-function splitPath(p: string): string[] {
-  return p.split(/[\\/]/).filter(Boolean);
-}
-
-/** Build the ancestor path at depth d from root segments. */
-function ancestorPath(segments: string[], depth: number, sep: string): string {
-  if (depth === 0) return sep === "\\" ? segments[0] + "\\" : "/" + segments[0];
-  // Windows: C:\foo\bar  Unix: /foo/bar
-  if (sep === "\\") return segments[0] + "\\" + segments.slice(1, depth + 1).join("\\");
-  return "/" + segments.slice(0, depth + 1).join("/");
-}
 
 async function loadChildren(path: string): Promise<TreeNode[]> {
   try {
@@ -60,27 +48,26 @@ export default function FileTreePanel({ currentPath, onNavigate, onClose, contro
   /** Expand nodes along the currentPath, loading lazily as needed. */
   const syncToPath = useCallback(async (path: string, nodes: TreeNode[]): Promise<TreeNode[]> => {
     if (!path || nodes.length === 0) return nodes;
-    const segs = splitPath(path);
-    if (segs.length === 0) return nodes;
-
-    const rootPath = sep === "\\" ? segs[0] + "\\" : "/";
+    // ネットワーク形式（\\wsl.localhost\Ubuntu\...）は \\サーバー\共有\ を根として辿る。
+    const tp = splitTreePath(path);
+    if (!tp) return nodes;
 
     async function openNode(nodeList: TreeNode[], targetPath: string, depth: number): Promise<TreeNode[]> {
       return Promise.all(
         nodeList.map(async (node) => {
-          if (node.path !== targetPath && !targetPath.startsWith(node.path)) return node;
+          const nodePath = normalizeTreePath(node.path);
+          if (nodePath !== targetPath && !targetPath.startsWith(nodePath)) return node;
           let children = await loadChildren(node.path);
-          if (depth < segs.length) {
-            const nextTarget = ancestorPath(segs, depth, sep);
-            children = await openNode(children, nextTarget, depth + 1);
+          if (depth < tp!.rest.length) {
+            children = await openNode(children, treeAncestor(tp!, depth + 1), depth + 1);
           }
           return { ...node, children, isOpen: true };
         })
       );
     }
 
-    return openNode(nodes, rootPath, 1);
-  }, [sep]);
+    return openNode(nodes, tp.root, 0);
+  }, []);
 
   // マウント時にドライブ一覧を取得し、currentPath があれば直ちに展開する
   const currentPathRef = useRef(currentPath);

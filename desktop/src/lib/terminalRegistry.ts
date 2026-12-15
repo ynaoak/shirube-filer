@@ -12,7 +12,12 @@
  * 実体を捨てるのはタブが本当に閉じられたとき（disposeTerminal）。
  */
 
+/** ターミナル内のパスリンクを右クリックしたときの通知内容（画面座標） */
+export type TerminalPathMenu = { x: number; y: number; path: string; isDir: boolean };
+
 export type TerminalHandle = {
+  /** パスリンク上の右クリックを受ける（null で解除）。 */
+  setPathMenuListener: (listener: ((menu: TerminalPathMenu) => void) | null) => void;
   /** 表示先の要素へ差し込む */
   attach: (host: HTMLElement) => void;
   /** 表示先から外す（実体は保つ） */

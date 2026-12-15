@@ -30,6 +30,7 @@ export function installTauriMock(): void {
     list_volumes: [],
     list_templates: [],
     list_shells: [],
+    list_terminals: [],
     secret_get: null,
     path_exists: false,
     paths_exist: [],

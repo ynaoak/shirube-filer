@@ -11,6 +11,8 @@ const entry = (name: string, over: Partial<FileEntry> = {}): FileEntry => ({
   size: 0,
   modified: null,
   extension: name.includes(".") ? name.split(".").pop()! : null,
+  created: null,
+  permissions: null,
   ...over,
 });
 

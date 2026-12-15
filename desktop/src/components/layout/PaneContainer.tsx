@@ -1,4 +1,5 @@
 import { lazy, Suspense, useEffect, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
 import i18n from "../../i18n";
 import { PaneNode, Tab, TerminalTab } from "../../types/layout";
 import { useLayout, genId } from "../../store/layoutStore";
@@ -8,7 +9,8 @@ import TabBar from "./TabBar";
 import FileList from "../fileList/FileList";
 import TrashBrowser from "../viewers/TrashBrowser";
 import PreviewPanel from "../panels/PreviewPanel";
-import { HAS_TERMINAL } from "../../buildConfig";
+import { HAS_TERMINAL, HAS_EXTERNAL_TERMINAL } from "../../buildConfig";
+import { useUiSettings } from "../../store/uiSettingsStore";
 
 // xterm を含む Terminal は重く、ターミナルタブを開いたときだけ必要なので遅延ロードする。
 const Terminal = lazy(() => import("../viewers/Terminal"));
@@ -21,6 +23,7 @@ type Props = {
 export default function PaneContainer({ pane, onSelectFile }: Props) {
   const { dispatch, setActivePaneId, setActiveTreePath, previewPaneId, setPreviewPaneId, previewFilePath } = useLayout();
   const [isDragTarget, setIsDragTarget] = useState(false);
+  const [uiSettings] = useUiSettings();
 
   // Clear drag target highlight on pointer release anywhere
   useEffect(() => {
@@ -65,6 +68,12 @@ export default function PaneContainer({ pane, onSelectFile }: Props) {
       direction: "vertical",
       initialTab: { id: genId(), paneType: "terminal", title: "Terminal", cwd: currentPath, terminalId: genId() },
     });
+  };
+
+  const openExternalTerminal = () => {
+    const path = activeTab?.paneType === "file" ? activeTab.path : "";
+    if (!path) return;
+    invoke("open_external_terminal", { dirPath: path, terminal: uiSettings.externalTerminal || null, shell: uiSettings.terminalShell || null }).catch(console.error);
   };
 
   const cloneTab = (tab: Tab) => {
@@ -125,6 +134,9 @@ export default function PaneContainer({ pane, onSelectFile }: Props) {
         pane={pane}
         onAddFileTab={addFileTab}
         onOpenInTerminal={HAS_TERMINAL && activeTab?.paneType !== "terminal" ? openInTerminal : undefined}
+        onOpenExternalTerminal={
+          HAS_EXTERNAL_TERMINAL && activeTab?.paneType === "file" ? openExternalTerminal : undefined
+        }
         onSplitHorizontal={() => {
           dispatch({ type: "SPLIT_PANE", paneId: pane.id, direction: "horizontal" });
         }}

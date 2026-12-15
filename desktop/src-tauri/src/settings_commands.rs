@@ -1,4 +1,4 @@
-use crate::config::config_dir;
+use crate::config::{cache_dir, config_dir};
 use serde::Serialize;
 
 const SETTINGS_FILE: &str = "settings.json";
@@ -29,14 +29,29 @@ pub fn get_ui_settings_path() -> String {
     config_dir().join(SETTINGS_FILE).to_string_lossy().to_string()
 }
 
-/// アプリの全データを削除する（初期化）。設定ディレクトリ（config_dir）を
-/// 中身ごと削除する。OS 資格情報ストアのシークレットと localStorage は、
+/// アプリの全データを削除する（初期化）。設定ディレクトリ（config_dir）と
+/// キャッシュディレクトリ（cache_dir）を中身ごと削除する。OS 資格情報ストアのシークレットと localStorage は、
 /// 本コマンドを呼ぶ前にフロント側で削除しておくこと。
+/// ローカル AI のモデル（config_dir 配下）を読み込んでいれば先に解放し、整理の実行中・モデルのダウンロード中は
+/// `llm.error.inUse` で断る（フロントは資格情報を消す前に `llm_is_busy` で確かめる）。
 #[tauri::command(async)]
-pub fn clear_app_data() -> Result<(), String> {
+pub fn clear_app_data(app: tauri::AppHandle) -> Result<(), String> {
+    use tauri::Manager;
+    if crate::local_llm::commands::download_in_progress() {
+        return Err(crate::local_llm::runner::ERR_IN_USE.to_string());
+    }
+    app.state::<crate::local_llm::runner::LlmState>().with_unloaded(remove_app_data)?
+}
+
+fn remove_app_data() -> Result<(), String> {
     let dir = config_dir();
     if dir.exists() {
         std::fs::remove_dir_all(&dir).map_err(|e| e.to_string())?;
+    }
+    // サムネイル等のキャッシュは config_dir とは別ディレクトリ（cache_dir）にあるので併せて消す。
+    let cache = cache_dir();
+    if cache.exists() {
+        std::fs::remove_dir_all(&cache).map_err(|e| e.to_string())?;
     }
     Ok(())
 }
@@ -163,6 +178,86 @@ pub fn list_shells() -> Vec<DetectedShell> {
         for (path, name) in unix_candidates {
             if std::path::Path::new(path).exists() {
                 result.push(DetectedShell { name: (*name).into(), path: (*path).into() });
+            }
+        }
+    }
+
+    result
+}
+
+/// 「外部ターミナルで開く」で選べるターミナルアプリの一覧を返す。
+#[tauri::command(async)]
+pub fn list_terminals() -> Vec<DetectedShell> {
+    let mut result: Vec<DetectedShell> = Vec::new();
+
+    #[cfg(windows)]
+    {
+        let program_files = std::env::var("ProgramFiles").unwrap_or_else(|_| "C:\\Program Files".to_string());
+        let local_app_data = std::env::var("LOCALAPPDATA").unwrap_or_default();
+        let user_profile = std::env::var("USERPROFILE").unwrap_or_default();
+
+        // Windows Terminal (WindowsApps または Scoop)
+        let wt_candidates = vec![
+            format!("{}\\Microsoft\\WindowsApps\\wt.exe", local_app_data),
+            format!("{}\\scoop\\apps\\windows-terminal\\current\\wt.exe", user_profile),
+        ];
+        for p in &wt_candidates {
+            if std::path::Path::new(p).exists() {
+                result.push(DetectedShell { name: "Windows Terminal (wt.exe)".into(), path: p.clone() });
+                break;
+            }
+        }
+
+        let others: [(&str, String); 2] = [
+            ("WezTerm (wezterm-gui.exe)", format!("{}\\WezTerm\\wezterm-gui.exe", program_files)),
+            ("Alacritty (alacritty.exe)", format!("{}\\Alacritty\\alacritty.exe", program_files)),
+        ];
+        for (name, p) in others {
+            if std::path::Path::new(&p).exists() {
+                result.push(DetectedShell { name: name.into(), path: p });
+            }
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let apps: &[(&str, &str)] = &[
+            ("/System/Applications/Utilities/Terminal.app", "Terminal"),
+            ("/Applications/iTerm.app", "iTerm"),
+            ("/Applications/Warp.app", "Warp"),
+            ("/Applications/WezTerm.app", "WezTerm"),
+            ("/Applications/Alacritty.app", "Alacritty"),
+            ("/Applications/kitty.app", "kitty"),
+            ("/Applications/Ghostty.app", "Ghostty"),
+        ];
+        for (path, name) in apps {
+            if std::path::Path::new(path).exists() {
+                result.push(DetectedShell { name: (*name).into(), path: (*path).into() });
+            }
+        }
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let candidates = [
+            "x-terminal-emulator",
+            "gnome-terminal",
+            "konsole",
+            "xfce4-terminal",
+            "xterm",
+            "kitty",
+            "alacritty",
+            "wezterm",
+        ];
+        if let Some(path_var) = std::env::var_os("PATH") {
+            for name in candidates {
+                for dir in std::env::split_paths(&path_var) {
+                    let p = dir.join(name);
+                    if p.is_file() {
+                        result.push(DetectedShell { name: name.into(), path: p.to_string_lossy().into_owned() });
+                        break;
+                    }
+                }
             }
         }
     }

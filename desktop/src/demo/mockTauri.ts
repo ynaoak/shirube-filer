@@ -70,6 +70,8 @@ export function installDemoMock(): void {
         }
         case "list_volumes":
           return VOLUMES;
+        case "resolve_input_path":
+          return args?.path ?? "";
         case "mtp_list_devices":
           // デモ用: スマホ接続時のドライブ一覧表示を確認できるよう 1 台返す
           return [{ name: "iPhone" }];

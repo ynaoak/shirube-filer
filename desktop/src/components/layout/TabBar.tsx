@@ -21,6 +21,7 @@ type Props = {
   pane: PaneNode;
   onAddFileTab: () => void;
   onOpenInTerminal: (() => void) | undefined;
+  onOpenExternalTerminal?: () => void;
   onSplitHorizontal: () => void;
   onSplitVertical: () => void;
   onClosePane: () => void;
@@ -31,6 +32,7 @@ export default function TabBar({
   pane,
   onAddFileTab,
   onOpenInTerminal,
+  onOpenExternalTerminal,
   onSplitHorizontal,
   onSplitVertical,
   onClosePane,
@@ -336,11 +338,10 @@ export default function TabBar({
                       className="ml-1 p-1 flex items-center opacity-0 group-hover:opacity-60 hover:!opacity-100 transition-opacity"
                       onClick={(e) => {
                         e.stopPropagation();
-                        if (pane.tabs.length > 1) {
-                          dispatch({ type: "CLOSE_TAB", paneId: pane.id, tabId: tab.id });
-                        } else {
-                          onClosePane();
-                        }
+                        // 最後の 1 枚でも CLOSE_TAB のまま。CLOSE_PANE はタブを隣のペインへ
+                        // 移して畳む操作なので、「タブを閉じる」の結果としては直感に反する。
+                        // 空になったペインは reducer 側で取り除かれる。
+                        dispatch({ type: "CLOSE_TAB", paneId: pane.id, tabId: tab.id });
                       }}
                     >
                       <Icon name="close" size={13} />
@@ -370,6 +371,13 @@ export default function TabBar({
           {HAS_TERMINAL && onOpenInTerminal && (
             <TabBarButton title={t("tabBar.openInTerminal")} onClick={onOpenInTerminal}>
               <TerminalIcon size={16} />
+            </TabBarButton>
+          )}
+          {/* 組み込みターミナル（塗りつぶしの TerminalIcon）と並ぶため、
+              外部ターミナルは輪郭線の Material アイコンで見分けられるようにする。 */}
+          {onOpenExternalTerminal && (
+            <TabBarButton title={t("tabBar.openInExternalTerminal")} onClick={onOpenExternalTerminal}>
+              <Icon name="terminal" size={16} />
             </TabBarButton>
           )}
           <TabBarButton title={t("tabBar.splitHorizontal")} onClick={onSplitHorizontal}>
@@ -458,11 +466,7 @@ export default function TabBar({
               className="kf-menu-item flex items-center gap-2 w-full px-2.5 mx-1 text-left"
               style={{ color: "var(--kf-error)" }}
               onClick={() => {
-                if (pane.tabs.length > 1) {
-                  dispatch({ type: "CLOSE_TAB", paneId: pane.id, tabId: tabMenu.tab.id });
-                } else {
-                  onClosePane();
-                }
+                dispatch({ type: "CLOSE_TAB", paneId: pane.id, tabId: tabMenu.tab.id });
                 setTabMenu(null);
               }}
             >

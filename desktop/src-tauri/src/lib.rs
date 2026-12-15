@@ -1,4 +1,6 @@
 mod config;
+mod organize;
+mod local_llm;
 mod addon_commands;
 mod clipboard_commands;
 mod sync_history_commands;
@@ -13,7 +15,6 @@ mod keybinding_commands;
 mod layout_commands;
 mod oauth_state;
 mod preview_commands;
-#[cfg(not(feature = "msstore"))]
 mod process_commands;
 mod box_commands;
 mod dropbox_commands;
@@ -39,6 +40,7 @@ mod update_commands;
 mod shell_context_menu;
 mod icon_commands;
 mod mtp_commands;
+mod thumbnail_commands;
 mod task_commands;
 mod window_commands;
 
@@ -47,13 +49,15 @@ mod window_commands;
 #[cfg(windows)]
 mod windows_trash;
 
-// PTY is not available in the MAS sandbox build or Microsoft Store build
-#[cfg(not(any(feature = "mas", feature = "msstore")))]
+// PTY is not available in the MAS sandbox build (App Sandbox blocks spawning a PTY).
+// Microsoft Store build is full-trust and has no such restriction.
+#[cfg(not(feature = "mas"))]
 mod pty_commands;
 
-// 組み込みサーバーはストア版では持たない。MAS の App Sandbox には
+// 組み込みサーバーは MAS では持たない。MAS の App Sandbox には
 // com.apple.security.network.server が無く、待ち受けができない。
-#[cfg(not(any(feature = "mas", feature = "msstore")))]
+// Microsoft Store 版はフルトラストのため制約を受けない。
+#[cfg(not(feature = "mas"))]
 mod static_server;
 
 // Security-Scoped Bookmarks are only needed for MAS sandbox build on macOS
@@ -62,14 +66,12 @@ mod bookmark_commands;
 
 use addon_commands::{get_addon_entry_path, install_addon, list_addons, set_addon_enabled, uninstall_addon};
 use context_menu_commands::{load_context_menu_config, save_context_menu_config};
-// run_user_command is disabled in Store builds (user-defined shell commands, Store policy)
-#[cfg(not(feature = "msstore"))]
 use context_menu_commands::run_user_command;
 use progress::{cancel_operation, CancelState};
-use archive_commands::{compress, decompress, list_archive};
+use archive_commands::{compress, decompress, extract_archive_entries, list_archive};
 use favorites_commands::{load_bookmarks, save_bookmarks};
-use file_ops::{copy_item, create_dir, create_file, create_file_from_template, create_symlink, delete_item, empty_trash, list_templates, move_item, path_exists, paths_exist, rename_item, unique_dest_path};
-use fs_commands::{cancel_scan, get_file_metadata, get_home_dir, get_parent_dir, read_dir, search_files, grep_files, get_dir_size, get_disk_usage, compare_dirs, find_duplicates, set_file_readonly, set_file_hidden, get_checksum, list_volumes, open_with_app, spawn_volume_watcher, ScanState};
+use file_ops::{copy_item, create_dir, create_file, create_file_from_template, create_symlink, delete_item, empty_trash, list_templates, move_item, path_exists, paths_exist, remove_empty_dir, rename_item, unique_dest_path};
+use fs_commands::{cancel_scan, get_file_metadata, get_home_dir, get_parent_dir, read_dir, search_files, grep_files, get_dir_size, get_disk_usage, compare_dirs, find_duplicates, set_file_readonly, set_file_hidden, get_checksum, list_volumes, resolve_input_path, open_with_app, open_external_terminal, open_in_file_manager, spawn_volume_watcher, ScanState};
 use git_commands::{git_blame, git_checkout_branch, git_commit, git_diff, git_find_root, git_log, git_repo_status, git_show, git_stage, git_stash_apply, git_stash_drop, git_stash_list, git_stash_pop, git_stash_save, git_unstage};
 use keybinding_commands::{load_keybindings, reset_keybindings, save_keybindings};
 use layout_commands::{export_layout, import_layout, load_layout, save_layout};
@@ -77,8 +79,6 @@ use clipboard_commands::{clipboard_get_file_list, clipboard_set_file_list, clipb
 use sync_history_commands::{append_sync_history, load_sync_history, clear_sync_history};
 use oauth_state::{OAuthDispatcher, cancel_oauth_flow, deliver_oauth_code};
 use preview_commands::{read_text_file, read_text_file_sniffed, read_file_bytes, read_file_as_data_url, write_text_file};
-// run_external_command is disabled in Store builds (arbitrary shell execution)
-#[cfg(not(feature = "msstore"))]
 use process_commands::run_external_command;
 use task_commands::detect_project_tasks;
 use tauri::{Emitter, Manager};
@@ -94,7 +94,7 @@ use update_commands::check_for_update;
 use sftp_commands::{sftp_list_dir, sftp_download, sftp_upload, sftp_mkdirs, sftp_delete};
 use trash_commands::{list_trash_items, restore_trash_item, purge_trash_item};
 use watch_commands::{watch_dir, unwatch_dir, WatchState};
-use index_commands::{build_index, search_index, index_status, clear_index, IndexState};
+use index_commands::{build_index, search_index, index_status, clear_index, IndexState, IndexWatchers};
 use tag_commands::{load_tags, save_tags};
 use color_label_commands::{load_color_labels, save_color_labels};
 use rule_commands::{load_rules, save_rules};
@@ -102,16 +102,17 @@ use sync_commands::{load_sync_jobs, save_sync_jobs};
 use secret_commands::{secret_set, secret_get, secret_delete};
 use exif_commands::get_exif_data;
 use webdav_commands::{webdav_list_dir, webdav_download, webdav_upload, webdav_delete, webdav_mkdir};
-use settings_commands::{load_ui_settings, save_ui_settings, get_ui_settings_path, list_shells, clear_app_data};
+use settings_commands::{load_ui_settings, save_ui_settings, get_ui_settings_path, list_shells, list_terminals, clear_app_data};
 use shell_context_menu::show_shell_context_menu;
 use icon_commands::{get_embedded_icon, get_file_type_icon};
 use mtp_commands::{mtp_list_devices, mtp_download};
+use thumbnail_commands::{get_thumbnail, get_thumbnail_cache_size, clear_thumbnail_cache};
 use window_commands::{set_title_bar_color, get_os_accent_color, get_platform, window_at_cursor, stash_tearoff, take_tearoff, TearoffStash};
 
-#[cfg(not(any(feature = "mas", feature = "msstore")))]
+#[cfg(not(feature = "mas"))]
 use pty_commands::{pty_create, pty_kill, pty_resize, pty_write};
 
-#[cfg(not(any(feature = "mas", feature = "msstore")))]
+#[cfg(not(feature = "mas"))]
 use static_server::{
     list_static_servers, load_server_presets, save_server_presets, start_static_server,
     stop_static_server,
@@ -171,6 +172,11 @@ async fn save_feedback(
     Ok(feedback_dir.to_string_lossy().into_owned())
 }
 
+/// `--mcp`: 整理の道具を公開する stdio MCP サーバーとして動く（ウィンドウは開かない）。終了コードを返す。
+pub fn run_mcp() -> i32 {
+    organize::mcp_server::run(config::config_dir())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -199,10 +205,20 @@ pub fn run() {
         .manage(ScanState::default())
         .manage(WatchState::default())
         .manage(IndexState::default())
+        .manage(IndexWatchers::default())
         .manage(OAuthDispatcher::default())
         .manage(TearoffStash::default())
+        .manage(organize::commands::InboxWatcher::default())
+        .manage(local_llm::runner::LlmState::default())
         .setup(|app| {
             use tauri_plugin_deep_link::DeepLinkExt;
+            if let Err(e) = organize::commands::start_inbox_watcher(
+                app.handle(),
+                &app.state::<organize::commands::InboxWatcher>(),
+            ) {
+                eprintln!("organize inbox watcher: {e}");
+            }
+            app.state::<local_llm::runner::LlmState>().spawn_idle_unloader();
             let handle = app.handle().clone();
             app.deep_link().on_open_url(move |event| {
                 let dispatcher = handle.state::<OAuthDispatcher>();
@@ -227,6 +243,16 @@ pub fn run() {
             // USB / スマートフォン等の抜き差しを OS ネイティブのイベントで監視し、
             // ドライブ一覧を自動更新する（macOS/Linux はここでスレッド起動）。
             spawn_volume_watcher(app.handle().clone());
+
+            // 前回保存したファイル名インデックスを復元し、ルートの監視を始める。
+            // 件数が多いと読み込みに数秒かかるので UI をブロックしないよう別スレッドで行う。
+            {
+                let h = app.handle().clone();
+                std::thread::spawn(move || index_commands::restore_index(&h));
+            }
+
+            // サムネイルキャッシュ（Linux の既定は ~/.cache 配下）を asset プロトコルで表示できるようにする。
+            thumbnail_commands::allow_cache_in_asset_scope(app.handle());
             // Windows はメインウィンドウの WM_DEVICECHANGE を購読する（UI スレッドで登録）。
             #[cfg(windows)]
             {
@@ -417,6 +443,24 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            local_llm::commands::llm_models,
+            local_llm::commands::llm_system_info,
+            local_llm::commands::llm_download,
+            local_llm::commands::llm_cancel_download,
+            local_llm::commands::llm_current_download,
+            local_llm::commands::llm_is_busy,
+            local_llm::commands::llm_delete_model,
+            local_llm::commands::llm_set_active,
+            local_llm::commands::organize_local_run,
+            local_llm::commands::organize_local_cancel,
+            local_llm::commands::organize_validate_local,
+            organize::commands::load_ai_settings,
+            organize::commands::save_ai_settings,
+            organize::commands::organize_list_inbox,
+            organize::commands::organize_peek_inbox,
+            organize::commands::organize_discard_inbox,
+            organize::commands::organize_validate,
+            organize::commands::organize_mcp_config_snippet,
             read_dir,
             get_home_dir,
             get_parent_dir,
@@ -432,7 +476,10 @@ pub fn run() {
             set_file_hidden,
             get_checksum,
             list_volumes,
+            resolve_input_path,
             open_with_app,
+            open_external_terminal,
+            open_in_file_manager,
             save_layout,
             load_layout,
             export_layout,
@@ -443,6 +490,7 @@ pub fn run() {
             empty_trash,
             rename_item,
             create_dir,
+            remove_empty_dir,
             create_file,
             create_file_from_template,
             list_templates,
@@ -453,6 +501,7 @@ pub fn run() {
             compress,
             decompress,
             list_archive,
+            extract_archive_entries,
             git_find_root,
             git_repo_status,
             git_stage,
@@ -483,20 +532,18 @@ pub fn run() {
             read_file_bytes,
             read_file_as_data_url,
             write_text_file,
-            // arbitrary shell execution: disabled in Store builds
-            #[cfg(not(feature = "msstore"))]
             run_external_command,
             // マニフェストを読むだけ（実行はターミナル側）なのでストア版でも有効
             detect_project_tasks,
-            #[cfg(not(any(feature = "mas", feature = "msstore")))]
+            #[cfg(not(feature = "mas"))]
             start_static_server,
-            #[cfg(not(any(feature = "mas", feature = "msstore")))]
+            #[cfg(not(feature = "mas"))]
             stop_static_server,
-            #[cfg(not(any(feature = "mas", feature = "msstore")))]
+            #[cfg(not(feature = "mas"))]
             list_static_servers,
-            #[cfg(not(any(feature = "mas", feature = "msstore")))]
+            #[cfg(not(feature = "mas"))]
             load_server_presets,
-            #[cfg(not(any(feature = "mas", feature = "msstore")))]
+            #[cfg(not(feature = "mas"))]
             save_server_presets,
             sftp_list_dir,
             sftp_download,
@@ -561,8 +608,6 @@ pub fn run() {
             cancel_operation,
             load_context_menu_config,
             save_context_menu_config,
-            // user-defined shell commands: disabled in Store builds
-            #[cfg(not(feature = "msstore"))]
             run_user_command,
             watch_dir,
             unwatch_dir,
@@ -582,6 +627,9 @@ pub fn run() {
             secret_get,
             secret_delete,
             get_exif_data,
+            get_thumbnail,
+            get_thumbnail_cache_size,
+            clear_thumbnail_cache,
             webdav_list_dir,
             webdav_download,
             webdav_upload,
@@ -591,6 +639,7 @@ pub fn run() {
             save_ui_settings,
             get_ui_settings_path,
             list_shells,
+            list_terminals,
             clear_app_data,
             show_shell_context_menu,
             get_embedded_icon,
@@ -604,14 +653,14 @@ pub fn run() {
             stash_tearoff,
             take_tearoff,
             save_feedback,
-            // PTY: disabled in MAS sandbox build and Microsoft Store build
-            #[cfg(not(any(feature = "mas", feature = "msstore")))]
+            // PTY: disabled in MAS sandbox build (App Sandbox blocks spawning a PTY)
+            #[cfg(not(feature = "mas"))]
             pty_create,
-            #[cfg(not(any(feature = "mas", feature = "msstore")))]
+            #[cfg(not(feature = "mas"))]
             pty_write,
-            #[cfg(not(any(feature = "mas", feature = "msstore")))]
+            #[cfg(not(feature = "mas"))]
             pty_resize,
-            #[cfg(not(any(feature = "mas", feature = "msstore")))]
+            #[cfg(not(feature = "mas"))]
             pty_kill,
             // Security-Scoped Bookmarks: MAS macOS build only
             #[cfg(all(target_os = "macos", feature = "mas"))]
@@ -621,6 +670,13 @@ pub fn run() {
             #[cfg(all(target_os = "macos", feature = "mas"))]
             stop_bookmark_access,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while running tauri application")
+        .run(|app, event| {
+            // 終了時にローカル AI のエンジンを解放する（推論スレッドを止めてから終わる）。
+            // 整理の実行中なら中断させ、待つのは SHUTDOWN_WAIT まで（過ぎたらそのまま終了する）。
+            if let tauri::RunEvent::Exit = event {
+                app.state::<local_llm::runner::LlmState>().shutdown(local_llm::runner::SHUTDOWN_WAIT);
+            }
+        });
 }

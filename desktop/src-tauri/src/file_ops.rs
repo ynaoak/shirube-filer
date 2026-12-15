@@ -1,4 +1,5 @@
 use crate::progress::{CancelState, ProgressPayload};
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -31,10 +32,19 @@ fn validate_path(path: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// 拡張形式の Windows パスでは / が区切りとして変換されない。
+fn transfer_path(path: &str) -> Cow<'_, str> {
+    #[cfg(windows)]
+    if path.starts_with(r"\\?\") && path.contains('/') {
+        return Cow::Owned(path.replace('/', "\\"));
+    }
+    Cow::Borrowed(path)
+}
+
 /// コピー（およびボリューム跨ぎの移動）で実際に作る中身の一覧。
 struct CopyPlan {
     /// 作成するディレクトリ。中身が空のフォルダも移送するために要る。
-    dirs: Vec<PathBuf>,
+    dirs: Vec<(PathBuf, PathBuf)>,
     /// コピーする (元, 先) のファイル対。
     files: Vec<(PathBuf, PathBuf)>,
 }
@@ -52,34 +62,52 @@ struct CopyPlan {
 /// また、ファイルだけを集めるとコピー先の親は create_dir_all で作られる一方、
 /// 中身が空のフォルダはどこにも現れず消えてしまう。ディレクトリも別に
 /// 集めておき、コピーの前に作る。
-fn collect_copy_plan(src: &Path, dest: &Path) -> std::io::Result<CopyPlan> {
+fn collect_copy_plan(src: &Path, dest: &Path, moving: bool) -> std::io::Result<CopyPlan> {
+    use std::io::{Error, ErrorKind};
+
+    let metadata = if moving {
+        std::fs::symlink_metadata(src)?
+    } else {
+        std::fs::metadata(src)?
+    };
+    let unsupported = |path: &Path| {
+        Error::new(
+            ErrorKind::Unsupported,
+            format!("転送できない種類のファイルです: {}", path.display()),
+        )
+    };
     let mut plan = CopyPlan {
         dirs: Vec::new(),
         files: Vec::new(),
     };
-    if src.is_file() {
+    if metadata.is_file() {
         plan.files.push((src.to_path_buf(), dest.to_path_buf()));
-    } else if src.is_dir() {
+    } else if metadata.is_dir() {
         for entry in JWalkDir::new(src)
             .skip_hidden(false)
             .follow_links(false)
-            .into_iter()
-            .filter_map(|e| e.ok())
         {
+            let entry = entry.map_err(Error::other)?;
             let ft = entry.file_type();
-            // シンボリックリンクは辿らない（ループと意図しない実体化を避ける）。
-            if ft.is_symlink() {
+            if !ft.is_dir() && !ft.is_file() {
+                // コピーはリンク等を辿らない。移動では取り残した項目を消さない。
+                if moving {
+                    return Err(unsupported(&entry.path()));
+                }
                 continue;
             }
             let path = entry.path();
             // src 自身は rel が空になり、dest.join("") == dest になる。
-            let rel = path.strip_prefix(src).unwrap_or(&path).to_path_buf();
+            let rel = path.strip_prefix(src).map_err(Error::other)?;
+            let target = dest.join(rel);
             if ft.is_dir() {
-                plan.dirs.push(dest.join(rel));
+                plan.dirs.push((path, target));
             } else if ft.is_file() {
-                plan.files.push((path.clone(), dest.join(rel)));
+                plan.files.push((path, target));
             }
         }
+    } else {
+        return Err(unsupported(src));
     }
     Ok(plan)
 }
@@ -95,15 +123,25 @@ pub async fn copy_item(
     cancel: tauri::State<'_, CancelState>,
     src: String,
     dest: String,
-    overwrite: bool,
+    overwrite: Option<bool>,
 ) -> Result<(), String> {
-    validate_path(&src)?;
-    validate_path(&dest)?;
-    let guard = cancel.begin();
-    let flag = guard.flag();
-    tokio::task::spawn_blocking(move || copy_item_blocking(&app, &flag, &src, &dest, overwrite))
+    let progress_app = app.clone();
+    let result = async {
+        let src = transfer_path(&src).into_owned();
+        let dest = transfer_path(&dest).into_owned();
+        validate_path(&src)?;
+        validate_path(&dest)?;
+        let guard = cancel.begin();
+        let flag = guard.flag();
+        tokio::task::spawn_blocking(move || {
+            copy_item_blocking(&app, &flag, &src, &dest, overwrite.unwrap_or(false))
+        })
         .await
         .map_err(|e| e.to_string())?
+    }
+    .await;
+    finish_transfer(&progress_app, "copy-progress");
+    result
 }
 
 /// copy_item の実処理（ブロッキングスレッド上で実行される）。
@@ -117,12 +155,15 @@ fn copy_item_blocking(
     let src_path = Path::new(src);
     let dest_path = Path::new(dest);
 
+    if src_path == dest_path {
+        return Err(format!("転送元と転送先が同じです: {}", dest));
+    }
     if !overwrite && dest_path.exists() {
         return Err(format!("コピー先がすでに存在します: {}", dest));
     }
 
-    let plan = collect_copy_plan(src_path, dest_path).map_err(|e| e.to_string())?;
-    copy_plan_with_progress(app, flag, &plan, "copy-progress")
+    let plan = collect_copy_plan(src_path, dest_path, false).map_err(|e| e.to_string())?;
+    copy_plan_with_progress(app, flag, &plan, "copy-progress", overwrite)
 }
 
 /// 収集済みの計画を、進捗イベントを流しながら転送する。
@@ -134,9 +175,10 @@ fn copy_plan_with_progress(
     flag: &Arc<AtomicBool>,
     plan: &CopyPlan,
     event: &str,
+    overwrite: bool,
 ) -> Result<(), String> {
     // 空のフォルダも残すため、先に階層を作っておく。
-    for dir in &plan.dirs {
+    for (_, dir) in &plan.dirs {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
 
@@ -169,19 +211,26 @@ fn copy_plan_with_progress(
         if let Some(parent) = dest_file.parent() {
             std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
+        if !overwrite && dest_file.exists() {
+            return Err(format!("転送先がすでに存在します: {}", dest_file.display()));
+        }
         let copied = std::fs::copy(src_file, dest_file).map_err(|e| e.to_string())?;
         bytes_done += copied;
     }
 
+    Ok(())
+}
+
+/// IPC の成否とは別に、途中で表示した進捗を全経路で閉じる。
+fn finish_transfer(app: &tauri::AppHandle, event: &str) {
     let _ = app.emit(event, ProgressPayload {
-        current: total,
-        total,
+        current: 0,
+        total: 0,
         file: String::new(),
         done: true,
-        bytes_done,
-        bytes_total,
+        bytes_done: 0,
+        bytes_total: 0,
     });
-    Ok(())
 }
 
 // ファイル/ディレクトリの移動
@@ -193,15 +242,25 @@ pub async fn move_item(
     cancel: tauri::State<'_, CancelState>,
     src: String,
     dest: String,
-    overwrite: bool,
+    overwrite: Option<bool>,
 ) -> Result<(), String> {
-    validate_path(&src)?;
-    validate_path(&dest)?;
-    let guard = cancel.begin();
-    let flag = guard.flag();
-    tokio::task::spawn_blocking(move || move_item_blocking(&app, &flag, &src, &dest, overwrite))
+    let progress_app = app.clone();
+    let result = async {
+        let src = transfer_path(&src).into_owned();
+        let dest = transfer_path(&dest).into_owned();
+        validate_path(&src)?;
+        validate_path(&dest)?;
+        let guard = cancel.begin();
+        let flag = guard.flag();
+        tokio::task::spawn_blocking(move || {
+            move_item_blocking(&app, &flag, &src, &dest, overwrite.unwrap_or(false))
+        })
         .await
         .map_err(|e| e.to_string())?
+    }
+    .await;
+    finish_transfer(&progress_app, "move-progress");
+    result
 }
 
 /// move_item の実処理（ブロッキングスレッド上で実行される）。
@@ -215,6 +274,9 @@ fn move_item_blocking(
     let src_path = Path::new(src);
     let dest_path = Path::new(dest);
 
+    if src_path == dest_path {
+        return Err(format!("転送元と転送先が同じです: {}", dest));
+    }
     if !overwrite && dest_path.exists() {
         return Err(format!("移動先がすでに存在します: {}", dest));
     }
@@ -228,16 +290,21 @@ fn move_item_blocking(
 
     // 異なるデバイス間はコピー＋削除。件数とサイズに比例して時間がかかるので、
     // コピーと同じ進捗イベントを流す（名前だけ move-progress にする）。
-    let plan = collect_copy_plan(src_path, dest_path).map_err(|e| e.to_string())?;
-    copy_plan_with_progress(app, flag, &plan, "move-progress")?;
+    let plan = collect_copy_plan(src_path, dest_path, true).map_err(|e| e.to_string())?;
+    copy_plan_with_progress(app, flag, &plan, "move-progress", overwrite)?;
 
     // 元を消すのはコピーが最後まで通ってから。途中でキャンセル・失敗した場合は
     // ここに来ないので、まだ運べていないファイルが消えることはない
     // （コピー先には途中まで書かれたものが残る。これはコピーと同じ挙動）。
-    if src_path.is_dir() {
-        std::fs::remove_dir_all(src_path).map_err(|e| e.to_string())?;
-    } else {
-        std::fs::remove_file(src_path).map_err(|e| e.to_string())?;
+    if flag.load(Ordering::Relaxed) {
+        return Err("キャンセルされました".to_string());
+    }
+    for (source, _) in &plan.files {
+        std::fs::remove_file(source).map_err(|e| e.to_string())?;
+    }
+    // 走査後に作られたファイルを巻き込まないよう、空になったフォルダだけを消す。
+    for (source, _) in plan.dirs.iter().rev() {
+        std::fs::remove_dir(source).map_err(|e| e.to_string())?;
     }
     Ok(())
 }
@@ -347,6 +414,30 @@ pub fn create_dir(path: String) -> Result<(), String> {
     std::fs::create_dir_all(&path).map_err(|e| e.to_string())
 }
 
+/// 空のディレクトリだけを削除する（フォルダ作成の取り消し用）。
+/// 空なら削除して true、存在しない／空でないなら何もせず false。
+/// ディレクトリでないパスは Err。
+#[tauri::command(async)]
+pub fn remove_empty_dir(path: String) -> Result<bool, String> {
+    validate_path(&path)?;
+    let p = Path::new(&path);
+    let meta = match std::fs::symlink_metadata(p) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e.to_string()),
+    };
+    if !meta.is_dir() {
+        return Err(format!("ディレクトリではありません: {}", path));
+    }
+    let mut entries = std::fs::read_dir(p).map_err(|e| e.to_string())?;
+    if entries.next().is_some() {
+        return Ok(false);
+    }
+    drop(entries);
+    std::fs::remove_dir(p).map_err(|e| e.to_string())?;
+    Ok(true)
+}
+
 // ファイルの作成（空ファイル）
 #[tauri::command(async)]
 pub fn create_file(path: String) -> Result<(), String> {
@@ -377,13 +468,14 @@ pub fn path_exists(path: String) -> bool {
 /// 戻り値は入力と同じ順序・同じ長さ。
 #[tauri::command(async)]
 pub fn paths_exist(paths: Vec<String>) -> Vec<bool> {
-    paths.iter().map(|p| Path::new(p).exists()).collect()
+    paths.iter().map(|p| Path::new(transfer_path(p).as_ref()).exists()).collect()
 }
 
 /// 既存パスと衝突しない名前を "name (2).ext" 形式で作る。
 /// 空きが見つからなければ元のパスをそのまま返す。
 #[tauri::command(async)]
 pub fn unique_dest_path(path: String) -> String {
+    let path = transfer_path(&path).into_owned();
     if !Path::new(&path).exists() {
         return path;
     }
@@ -459,7 +551,17 @@ pub fn create_file_from_template(target: String, template_name: String) -> Resul
 
 #[cfg(test)]
 mod tests {
-    use super::collect_copy_plan;
+    use super::{collect_copy_plan, remove_empty_dir};
+
+    #[cfg(windows)]
+    #[test]
+    fn transfer_path_normalizes_mixed_separators_in_extended_wsl_paths() {
+        for host in ["wsl.localhost", "wsl$"] {
+            let input = format!(r"\\?\UNC\{host}\Ubuntu\tmp/日本語 ファイル.txt");
+            let expected = format!(r"\\?\UNC\{host}\Ubuntu\tmp\日本語 ファイル.txt");
+            assert_eq!(super::transfer_path(&input), expected);
+        }
+    }
     use std::path::{Path, PathBuf};
 
     /// テスト用の一時ディレクトリ。外部クレートを足さずに済ませるため自前で用意する。
@@ -486,6 +588,26 @@ mod tests {
         }
     }
 
+    #[test]
+    fn remove_empty_dir_removes_only_empty() {
+        let tmp = TempDir::new("rmempty");
+        let empty = tmp.path().join("empty");
+        std::fs::create_dir(&empty).unwrap();
+        assert_eq!(remove_empty_dir(empty.to_string_lossy().into()).unwrap(), true);
+        assert!(!empty.exists());
+
+        let full = tmp.path().join("full");
+        std::fs::create_dir(&full).unwrap();
+        std::fs::write(full.join("x.txt"), b"x").unwrap();
+        assert_eq!(remove_empty_dir(full.to_string_lossy().into()).unwrap(), false);
+        assert!(full.join("x.txt").exists());
+
+        assert_eq!(remove_empty_dir(tmp.path().join("missing").to_string_lossy().into()).unwrap(), false);
+        let file = tmp.path().join("f.txt");
+        std::fs::write(&file, b"x").unwrap();
+        assert!(remove_empty_dir(file.to_string_lossy().into()).is_err());
+    }
+
     /// 中身が空のフォルダも計画に含める。
     /// ファイルだけを集めていた頃は、コピー先の親が create_dir_all で作られる
     /// 一方で空フォルダはどこにも現れず、コピー／移動のたびに消えていた。
@@ -498,10 +620,10 @@ mod tests {
         std::fs::write(src.join("with_file").join("a.txt"), b"a").unwrap();
 
         let dest = tmp.path().join("dest");
-        let plan = collect_copy_plan(&src, &dest).unwrap();
+        let plan = collect_copy_plan(&src, &dest, false).unwrap();
 
         assert!(
-            plan.dirs.contains(&dest.join("empty_child")),
+            plan.dirs.iter().any(|(_, d)| d == &dest.join("empty_child")),
             "空フォルダが計画に含まれていない: {:?}",
             plan.dirs
         );
@@ -521,11 +643,11 @@ mod tests {
 
         // 衝突回避で別名になった移送先。
         let dest = tmp.path().join("out").join("photos (1)");
-        let plan = collect_copy_plan(&src, &dest).unwrap();
+        let plan = collect_copy_plan(&src, &dest, false).unwrap();
 
         assert_eq!(plan.files.len(), 1);
         assert_eq!(plan.files[0].1, dest.join("2026").join("a.jpg"));
-        assert!(plan.dirs.contains(&dest), "移送先そのものが作られない");
+        assert!(plan.dirs.iter().any(|(_, d)| d == &dest), "移送先そのものが作られない");
         assert!(
             plan.files.iter().all(|(_, d)| d.starts_with(&dest)),
             "移送先の外へ書き込む計画になっている: {:?}",
@@ -541,7 +663,7 @@ mod tests {
         std::fs::write(&src, b"a").unwrap();
         let dest = tmp.path().join("b.txt");
 
-        let plan = collect_copy_plan(&src, &dest).unwrap();
+        let plan = collect_copy_plan(&src, &dest, false).unwrap();
 
         assert!(plan.dirs.is_empty());
         assert_eq!(plan.files, vec![(src, dest)]);

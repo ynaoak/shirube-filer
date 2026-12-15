@@ -28,6 +28,14 @@ export const APP_EVENTS = {
    *  LayoutRoot が受けて、タグ・カラーラベルの紐づけを捨てる。
    *  detail: { paths: string[] } */
   PATHS_DELETED: "kf-paths-deleted",
+  /** Terminal → LayoutRoot: パスを新しいファイルタブで開く。
+   *  detail: { path: string; selectPath?: string }（path はフォルダ、selectPath は開いた後に選択する項目） */
+  OPEN_PATH_IN_NEW_TAB: "kf-open-path-in-new-tab",
+  /** FileList → LayoutRoot: 「AI で整理…」の依頼ダイアログを開く。detail: { path: string }（対象フォルダ） */
+  OPEN_ORGANIZE_REQUEST: "kf-open-organize-request",
 } as const;
+
+/** メイン → 設定ウィンドウ（Tauri イベント）: 開いている設定ウィンドウのタブを切り替える。payload: タブ id */
+export const SETTINGS_OPEN_TAB_EVENT = "settings:open-tab";
 
 export type AppEventName = (typeof APP_EVENTS)[keyof typeof APP_EVENTS];
