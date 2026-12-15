@@ -2,13 +2,25 @@ import { useState, useEffect, useCallback, useRef, Fragment } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { ReadDirResult } from "../../types/fs";
 import Icon from "../common/Icon";
+import { isArchivePath, archiveDiskParentDir, archiveInnerSegments } from "../../lib/archive";
 
 type PathSegment = { label: string; target: string };
 
 // 現在のパスを「クリックでその階層へ移動できる」パンくず用セグメントへ分割する。
 // 例: D:\repositories\projects\public → [D, repositories, projects, public]
 //   （各ボタンの移動先は D:\ / D:\repositories / … と累積したパス）
+// アーカイブ内（archive://D:\x\a.zip!/dir）は、アーカイブのあるディスク上の
+// フォルダまでを通常どおり分割し、続けて [a.zip（ルート）, dir…] を並べる。
 function buildPathSegments(path: string): PathSegment[] {
+  if (!path) return [];
+  if (isArchivePath(path)) {
+    const diskDir = archiveDiskParentDir(path);
+    return [...(diskDir ? buildDiskPathSegments(diskDir) : []), ...archiveInnerSegments(path)];
+  }
+  return buildDiskPathSegments(path);
+}
+
+function buildDiskPathSegments(path: string): PathSegment[] {
   if (!path) return [];
   const sep = path.includes("\\") ? "\\" : "/";
   const segs: PathSegment[] = [];
@@ -39,6 +51,17 @@ function buildPathSegments(path: string): PathSegment[] {
     }
   }
   return segs;
+}
+
+// 入力されたパスを、この OS で開ける形にする。Windows では "/home/user" のような
+// Linux 形式を WSL の共有パスに、"/mnt/c/..." を "C:\..." に変える（Rust 側で変換）。
+// 変換できない・コマンドが失敗したときは入力をそのまま使う。
+async function resolveInputPath(path: string): Promise<string> {
+  try {
+    return (await invoke<string>("resolve_input_path", { path })) || path;
+  } catch {
+    return path;
+  }
 }
 
 // パス入力欄。サブフォルダ名の補完（debounce + 上下キー選択 + Tab 補完）を行う。
@@ -90,12 +113,17 @@ export default function PathAutocomplete({
   }, [openSignal]);
 
   const fetchSuggestions = useCallback(async (input: string) => {
+    // アーカイブ内（archive://）は区切りが "!/" を含み、親を文字列で切り出して
+    // read_dir に渡す補完の前提が成り立たないため、候補は出さない。
+    if (isArchivePath(input)) { setSuggestions([]); return; }
     const lastSep = Math.max(input.lastIndexOf("\\"), input.lastIndexOf("/"));
     if (lastSep < 0) { setSuggestions([]); return; }
     const parentDir = input.slice(0, lastSep + 1);
     const prefix = input.slice(lastSep + 1).toLowerCase();
     try {
-      const result = await invoke<ReadDirResult>("read_dir", { path: parentDir.replace(/[\\/]+$/, ""), showHidden: true });
+      // 親が "/" だけになると末尾の区切りを落とすと空になるため、そのときは "/" のまま渡す。
+      const trimmedParent = parentDir.replace(/[\\/]+$/, "") || parentDir;
+      const result = await invoke<ReadDirResult>("read_dir", { path: await resolveInputPath(trimmedParent), showHidden: true });
       const dirs = result.entries
         .filter((e) => e.isDir && e.name.toLowerCase().startsWith(prefix))
         .map((e) => e.name)
@@ -145,9 +173,11 @@ export default function PathAutocomplete({
         // 非フォーカス時に余白をクリックしたら入力モードへ切り替える（パンくずボタン自身は stopPropagation）
         onClick={!active ? () => setActive(true) : undefined}
       >
-        <Icon name="folder_open" size={12} style={{ color: active ? "var(--kf-accent)" : "var(--kf-text-muted)", flexShrink: 0, transition: "color 0.15s" }} />
+        <Icon name={isArchivePath(currentPath) ? "folder_zip" : "folder_open"} size={12} style={{ color: active ? "var(--kf-accent)" : "var(--kf-text-muted)", flexShrink: 0, transition: "color 0.15s" }} />
+      {/* スクロールバーは溢れた時だけ出ると高さが変わって中身がずれるため、
+          細いガター(4px)を常に確保し、上側の padding 4px で縦位置を釣り合わせる。 */}
       {!active && (
-        <div className="flex items-center gap-0.5 flex-1 min-w-0 h-full overflow-x-auto overflow-y-hidden">
+        <div className="kf-path-scroll flex items-center gap-0.5 flex-1 min-w-0 h-full overflow-x-scroll overflow-y-hidden" style={{ paddingTop: 4 }}>
           {segments.length === 0 ? (
             <span className="text-xs truncate" style={{ color: "var(--kf-text-muted)" }}>{currentPath}</span>
           ) : (
@@ -225,8 +255,8 @@ export default function PathAutocomplete({
           } else if (e.key === "Enter") {
             const value = draft;
             setSuggestions([]);
-            onNavigate(value);
             inputRef.current?.blur();
+            void resolveInputPath(value).then(onNavigate);
           } else if (e.key === "Escape") {
             setSuggestions([]);
             setDraft(currentPath);

@@ -66,6 +66,7 @@
   },
   "tabBar": {
     "openInTerminal": "Open in Terminal",
+    "openInExternalTerminal": "Open in external terminal",
     "splitHorizontal": "Split Horizontally",
     "splitVertical": "Split Vertically",
     "closePane": "Close Pane",
@@ -140,6 +141,10 @@
     "colDate": "Date Modified",
     "colExt": "Extension",
     "colType": "Type",
+    "colCreated": "Created",
+    "colPermissions": "Permissions",
+    "colGit": "Git",
+    "colTags": "Tags",
     "resizeCol": "Drag to resize",
     "switchAbsDate": "Switch to Absolute Date",
     "switchRelDate": "Switch to Relative Date",
@@ -163,10 +168,18 @@
     "batchRename": "Batch Rename",
     "deleteToTrash": "Delete (Trash)",
     "compress": "Compress...",
+    "extractFromArchive": "Extract…",
+    "extractDone": "Extracted {{count}} item(s)",
+    "extractFailed": "Extract failed: {{error}}",
+    "archiveReadOnly": "Archives are read-only. Extract the files first.",
     "showDiff": "Show Diff",
     "copyPath": "Copy Path",
+    "openCurrentInFileManager": "Open in Explorer",
+    "openCurrentInFinder": "Open in Finder",
+    "openCurrentInFileManagerLinux": "Open in File Manager",
     "copyFilename": "Copy Filename",
     "openInExplorer": "Open in Explorer",
+    "openInExternalTerminal": "Open in external terminal",
     "addToFavorites": "Add to Favorites",
     "osContextMenu": "OS Context Menu",
     "createSymlink": "Create Symbolic Link",
@@ -218,7 +231,8 @@
     "sortBy": "Sort by",
     "viewDetails": "Details",
     "viewCompact": "List",
-    "showInPreview": "Show in preview"
+    "showInPreview": "Show in preview",
+    "aiOrganize": "Organize with AI…"
   },
   "colorLabels": {
     "red": "Red",
@@ -238,6 +252,27 @@
     "tabPreview": "Preview",
     "tabAddon": "Addons",
     "tabData": "Import / Export",
+    "tabAi": "AI",
+    "aiMcpEnable": "Control from ChatGPT / Claude (MCP)",
+    "aiMcpEnableDesc": "When on, the ChatGPT or Claude desktop app can organize files in the folders you allow.",
+    "aiEnableConfirm": "For the allowed folders, the following will be sent to the connected AI service:\n- File names, sizes, dates and folder structure\n- Tags and color labels\n- Trash entries (original locations)\n- Duplicate file groups\n- Photo date taken and camera info (EXIF)\nGPS location and file contents are sent only when \"Share file contents with the AI\" is on. Enable?",
+    "aiAllowContent": "Share file contents with the AI (grep, read text/PDF)",
+    "aiAllowContentDesc": "Lets the AI search and read the contents of files in allowed folders, and see photo location (GPS), artist and copyright EXIF fields. Available only while MCP is on.",
+    "aiContentConfirm": "The contents of files in allowed folders (text and PDF), plus photo GPS location, artist and copyright, will be sent to the connected AI service. Contents of hidden files, system files and unfinished downloads are not sent. Enable?",
+    "aiReconnectNote": "After changing this, reconnect MCP in the AI app to refresh the tool list.",
+    "aiAllowedFolders": "Allowed folders",
+    "aiAllowedFoldersDesc": "The AI can only see and organize files inside the folders added here.",
+    "aiNoAllowedFolders": "No allowed folders",
+    "aiAddFolder": "Add folder",
+    "aiAddDownloads": "Add Downloads folder",
+    "aiRemoveFolder": "Remove",
+    "aiConnect": "Connection settings",
+    "aiCopyConfig": "Copy connection settings",
+    "aiCopied": "Copied",
+    "aiHintClaudeDesktop": "Claude Desktop: paste into claude_desktop_config.json (Settings → Developer → Edit Config).",
+    "aiHintClaudeCode": "Claude Code: paste into .mcp.json in your project.",
+    "aiHintChatGpt": "ChatGPT desktop: add the copied config under Settings → Connectors (MCP).",
+    "aiHintBrowser": "The browser version of ChatGPT is not supported.",
     "exportSuccess": "Exported: {{path}}",
     "exportError": "Error: {{error}}",
     "importSuccess": "Settings imported",
@@ -277,6 +312,13 @@
     "terminalShellPlaceholder": "e.g. C:\\Program Files\\Git\\bin\\bash.exe",
     "terminalShellHint": "Takes effect next time you open a terminal",
     "terminalShellDetecting": "Detecting...",
+    "externalTerminalLabel": "External terminal",
+    "externalTerminalDetected": "Installed terminals",
+    "externalTerminalDefault": "System default terminal",
+    "externalTerminalCustom": "Custom path",
+    "externalTerminalCustomPath": "Enter custom path",
+    "externalTerminalPlaceholder": "e.g. C:\\Users\\you\\AppData\\Local\\Microsoft\\WindowsApps\\wt.exe",
+    "externalTerminalHint": "Used by \"Open in external terminal\". If not set, a new window opens in the OS default terminal (on Windows, the \"Default terminal application\" setting)",
     "selectFile": "Select File",
     "browse": "Browse",
     "sectionSettingsFile": "Settings File",
@@ -327,6 +369,9 @@
     "dataJsonParseError": "Failed to parse JSON",
     "dataFileReadError": "Failed to read file",
     "dataImportApply": "Import and Restart",
+    "thumbnailCacheLabel": "Thumbnail cache",
+    "thumbnailCacheClear": "Clear",
+    "thumbnailCacheCleared": "Thumbnail cache cleared",
     "dataClearTitle": "Delete all data",
     "dataClearDesc": "Deletes settings, layouts, tags, bookmarks and more, plus cloud credentials saved in the OS credential store. Use this to wipe the app clean before uninstalling. This cannot be undone.",
     "dataClearButton": "Delete all data",
@@ -348,6 +393,7 @@
     "previewTypeAudio": "Audio",
     "previewTypeNone": "Hidden",
     "filterExecutable": "Executable files",
+    "filterApplication": "Applications",
     "filterAllFiles": "All files",
     "exportSectionCloudSync": "Cloud connections (secrets excluded)",
     "previewThemeTitle": "Preview colors",
@@ -397,7 +443,33 @@
     "sectionAbout": "About",
     "aboutVersion": "Version {{version}}",
     "aboutWebsite": "Website",
-    "aboutLicenses": "Licenses"
+    "aboutLicenses": "Licenses",
+    "llmTitle": "Local AI models",
+    "llmDesc": "AI models that run entirely on this PC. Once downloaded, folder organizing works without an internet connection or external services (files are large; Wi-Fi recommended).",
+    "llmSystemRam": "Memory on this PC: {{gb}} GB",
+    "llmSystemDisk": "Free disk: {{gb}} GB",
+    "llmLowRamGuidance": "On PCs with less than 16 GB of memory, local models may be slow or may not run. Using ChatGPT / Claude through MCP is recommended instead.",
+    "llmGoToMcp": "Go to MCP settings",
+    "llmRecommended": "Recommended",
+    "llmStateActive": "In use",
+    "llmStateInstalled": "Downloaded",
+    "llmStatePartial": "Partial",
+    "llmStateNone": "Not downloaded",
+    "llmMeta": "Size {{size}} GB · Requires {{ram}} GB+ memory · License {{license}}",
+    "llmRamShort": "This PC may not have enough memory ({{ram}} GB+ recommended)",
+    "llmRamDownloadConfirm": "This PC may not have enough memory for {{name}} ({{ram}} GB+ recommended). Download anyway?",
+    "llmProgress": "{{done}} / {{total}} GB ({{percent}}%)",
+    "llmPreparing": "Preparing…",
+    "llmVerifying": "Verifying…",
+    "llmPartial": "Partially downloaded: {{done}} / {{total}} GB",
+    "llmDownload": "Download",
+    "llmResume": "Resume",
+    "llmCancel": "Cancel",
+    "llmDelete": "Delete",
+    "llmDeleteConfirm": "Delete {{name}}? You will need to download it again to use it.",
+    "llmUse": "Use {{name}}",
+    "llmUseDisabled": "Available after the download finishes",
+    "llmDownloadFailed": "Download failed"
   },
   "keybindings": {
     "selectPrev": "Select Previous Item",
@@ -447,7 +519,9 @@
     "apply": "Apply",
     "deleteGroup": "Delete group",
     "undoFailed": "Undo failed: {{error}}",
-    "redoFailed": "Redo failed: {{error}}"
+    "redoFailed": "Redo failed: {{error}}",
+    "undoPartial": "Could not undo {{count}} step(s): {{error}}",
+    "redoPartial": "Could not redo {{count}} step(s): {{error}}"
   },
   "imageViewer": {
     "title": "Image viewer",
@@ -587,6 +661,7 @@
     "failedLoadImage": "Failed to load image",
     "failedLoadFile": "Failed to load file",
     "failedLoadArchive": "Failed to load archive",
+    "extractToOpen": "This file is inside an archive. Extract it to open.",
     "failedPlayVideo": "Failed to play video",
     "failedPlayAudio": "Failed to play audio",
     "toSourceView": "Source View",
@@ -776,7 +851,8 @@
   "progressOverlay": {
     "copying": "Copying",
     "moving": "Moving",
-    "compressing": "Compressing"
+    "compressing": "Compressing",
+    "extracting": "Extracting"
   },
   "diffViewer": {
     "staged": "Staged",
@@ -873,7 +949,8 @@
     "noMatch": "No matching commands",
     "hintMove": "Move",
     "hintExecute": "Execute",
-    "hintClose": "Close"
+    "hintClose": "Close",
+    "aiOrganize": "Organize with AI… (current folder)"
   },
   "taskPanel": {
     "serverStartAction": "Start",
@@ -981,7 +1058,10 @@
     "notFound": "Add-on not found"
   },
   "terminal": {
-    "failedStart": "Failed to start terminal: {{error}}"
+    "failedStart": "Failed to start terminal: {{error}}",
+    "openInNewTab": "Open in new tab",
+    "openInNewWindow": "Open in new window",
+    "openInExplorer": "Open in Explorer"
   },
   "indexSearch": {
     "placeholder": "Instant filename search (space = AND)",
@@ -995,7 +1075,11 @@
     "emptyHint": "Press \"Build\" to construct the index and search filenames instantly.",
     "enterKeyword": "Enter a keyword",
     "noMatch": "No matches",
-    "tooMany": "Too many results. Narrow your keyword (showing top {{max}})."
+    "tooMany": "Too many results. Narrow your keyword (showing top {{max}}).",
+    "restoredFromCache": "Restored previous index",
+    "watching": "Watching",
+    "staleHint": "Many changes detected — rebuild recommended",
+    "lastUpdated": "Updated {{time}}"
   },
   "tagPanel": {
     "title": "Tags",
@@ -1230,5 +1314,103 @@
     "noTags": "No tags yet. Add one above.",
     "partial": "partial",
     "multipleTargets": "{{count}} selected"
+  },
+  "undo": {
+    "labelMove": "Move {{count}} item(s)",
+    "labelBatchRename": "Batch rename {{count}} item(s)"
+  },
+  "organize": {
+    "title": "Organize plan preview",
+    "fromClient": "From {{client}}",
+    "fromLocal": "From local AI ({{model}})",
+    "createdAt": "Created: {{time}}",
+    "root": "Target folder: {{path}}",
+    "warnStale": "The folder contents changed after this plan was made. Please review it.",
+    "warnOld": "This plan is old. Please review it.",
+    "validating": "Validating…",
+    "validateFailed": "Could not validate the plan: {{error}}",
+    "toggleFolder": "Select/exclude all items in this folder",
+    "rootFolder": "(directly in target folder)",
+    "fileCount": "{{count}} item(s)",
+    "rejectedHeader": "Items that cannot run ({{count}})",
+    "selectedCount": "Organize {{count}} item(s)",
+    "run": "Run",
+    "running": "Running…",
+    "discard": "Discard",
+    "later": "Later (close)",
+    "undoLabel": "AI organize",
+    "done": "Organized {{count}} item(s) (Ctrl+Z to undo)",
+    "failed": "{{count}} failed: {{error}}",
+    "reject": {
+      "invalidName": "Invalid name",
+      "reservedName": "Reserved name",
+      "outsideRoot": "Outside the target folder",
+      "tooDeep": "Too deeply nested",
+      "extensionChanged": "Extension would change",
+      "sourceMissing": "Source file is missing",
+      "sourceNotFile": "Not a file",
+      "duplicateSource": "Duplicate source file",
+      "wouldOverwrite": "Would overwrite an existing file",
+      "conflictsWithMove": "Conflicts with a move",
+      "invalidColor": "Invalid color",
+      "unsupportedArchive": "Unsupported archive format",
+      "tooManyFiles": "Too many files to compress safely"
+    },
+    "labelClear": "Remove label",
+    "compressSources": "{{count}} item(s)",
+    "trashBlocked": "Skipped: the operation that uses this item is excluded",
+    "trashMacNote": "Items without a recorded original location may not be restorable with Ctrl+Z (you can restore them manually from the Trash).",
+    "section": {
+      "copy": "Copy ({{count}})",
+      "tag": "Tags ({{count}})",
+      "label": "Color labels ({{count}})",
+      "compress": "Compress ({{count}})",
+      "extract": "Extract ({{count}})",
+      "trash": "Move to Trash ({{count}})"
+    }
+  },
+  "organizeRequest": {
+    "title": "Organize with AI",
+    "requestLabel": "How should this folder be organized?",
+    "defaultRequest": "Organize the files clearly by type",
+    "history": "Recent requests",
+    "run": "Create plan",
+    "cancel": "Stop",
+    "running": "Creating a plan…",
+    "stopping": "Stopping…",
+    "lowRamConfirm": "This PC may not have enough memory for {{name}} ({{ram}} GB+ recommended). It may be very slow or stop partway. Run anyway?",
+    "progressHeader": "Progress",
+    "starting": "Preparing…",
+    "localNote": "A local AI creates the plan. You can review it in a preview before running.",
+    "emptyPlan": "No plan was created (nothing to change). Try a different request.",
+    "noModel": "No model is set. Download and select one in Settings > AI.",
+    "openAiSettings": "Open Settings > AI",
+    "notLocalFolder": "This folder cannot be organized with AI (open a local folder).",
+    "progress": {
+      "loading": "Loading model: {{model}} (this may take a while)",
+      "step": "{{n}}. {{tool}}: {{summary}}",
+      "retry": "{{n}}. Retrying: {{error}}",
+      "done": "Putting the plan together…"
+    },
+    "partial": {
+      "maxSteps": "This is a partial plan (the step limit was reached).",
+      "timeout": "This is a partial plan (time ran out).",
+      "repeatedError": "This is a partial plan (stopped because the AI kept making the same mistake).",
+      "contextFull": "This is a partial plan (the AI ran out of room).",
+      "other": "This is a partial plan."
+    },
+    "rootMismatch": "The plan is for a different folder than the one requested, so it was not opened: {{root}}"
+  },
+  "llm": {
+    "error": {
+      "noModel": "No model is set.",
+      "busy": "Another organize run is in progress. Try again when it finishes.",
+      "inUse": "An AI organize run is in progress, so this cannot be deleted now. Try again when it finishes.",
+      "invalidFolder": "This folder cannot be organized (it is not an existing local folder).",
+      "cancelled": "Stopped.",
+      "loadFailed": "Could not load the model: {{detail}}",
+      "cpuUnsupported": "Local AI is not available on this computer's CPU (it requires {{detail}} instructions, found in CPUs from around 2013 onward). You can still organize with an external AI via MCP.",
+      "internal": "Could not create a plan: {{detail}}"
+    }
   }
 }

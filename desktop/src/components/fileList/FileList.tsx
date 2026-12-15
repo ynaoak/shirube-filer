@@ -2,8 +2,9 @@ import { useEffect, useState, useCallback, useMemo, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import i18n from "../../i18n";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { invoke, convertFileSrc } from "@tauri-apps/api/core";
+import { invoke } from "@tauri-apps/api/core";
 import { openPath as openWithDefaultApp, revealItemInDir } from "@tauri-apps/plugin-opener";
+import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { FileEntry } from "../../types/fs";
 import { useLayout, genId } from "../../store/layoutStore";
 import { FileTab } from "../../types/layout";
@@ -13,7 +14,6 @@ import PropertiesDialog from "../dialogs/PropertiesDialog";
 import ContextMenu from "../common/ContextMenu";
 import ContextMenuEditor from "../dialogs/ContextMenuEditor";
 import TagDialog from "../dialogs/TagDialog";
-import ArchiveBrowser from "../viewers/ArchiveBrowser";
 import BatchRenameDialog from "../dialogs/BatchRenameDialog";
 import DiffViewer from "../viewers/DiffViewer";
 import ImageViewer from "../viewers/ImageViewer";
@@ -23,6 +23,15 @@ import QuickPreviewModal, { isTextViewable } from "../dialogs/QuickPreviewModal"
 import { openMarkdownViewerWindow } from "../../lib/viewerWindow";
 import { useVolumesChanged } from "../../lib/volumeWatch";
 import { isMtpPath, downloadMtpEntry, planMtpTransfer } from "../../lib/mtp";
+import {
+  isArchivePath,
+  isArchiveEntry,
+  toArchiveRoot,
+  parseArchivePath,
+  archiveParentPath,
+  archiveDisplayName,
+} from "../../lib/archive";
+import { canOrganizeLocally } from "../../lib/organizeLocal";
 import { showToast } from "../../lib/toast";
 import DiskTreemap from "../viewers/DiskTreemap";
 import Icon from "../common/Icon";
@@ -32,6 +41,7 @@ import { useUndo } from "../../store/undoStore";
 import { CustomMenuItem, SortKey } from "../../types/fileListTypes";
 import { useFileFilter, COLOR_LABEL_COLORS, PRESET_EXTS, GrepMatch } from "../../hooks/useFileFilter";
 import { APP_EVENTS } from "../../lib/appEvents";
+import { peekPendingReveal, clearPendingReveal } from "../../lib/pendingReveal";
 import { isProjectManifestFile } from "../../lib/projectTasks";
 import { usePaneWidth, paneDensity } from "../../hooks/usePaneWidth";
 import { applyFileDragImage } from "../../lib/fileDragImage";
@@ -42,14 +52,17 @@ import {
 import { useOperationQueue } from "../../store/operationQueueStore";
 import { useUiSettings } from "../../store/uiSettingsStore";
 import { useClipboard } from "../../store/clipboardStore";
-import { useKeybindings, shortcutLabelFor } from "../../store/keybindingStore";
+import { useKeybindings, shortcutLabelFor, isMacPlatform } from "../../store/keybindingStore";
 import { useColorLabels } from "../../store/colorLabelStore";
 import { useTags } from "../../store/tagStore";
 import { useFollowPathChange } from "../../hooks/useFollowPathChange";
-import { IMAGE_EXTS, ALL_OPTIONAL_COLS, OptionalCol } from "./constants";
+import { IMAGE_EXTS, ALL_OPTIONAL_COLS, COL_DROP_ORDER } from "./constants";
+import { colLabel } from "./colLabels";
+import { useGitStatusMap } from "./gitStatus";
 import HighlightName from "./HighlightName";
 import { formatSize, formatDate } from "./format";
 import FileIcon from "./FileIcon";
+import Thumbnail from "./Thumbnail";
 import SortIcon from "./SortIcon";
 import FileRow, { RowLabels } from "./FileRow";
 import PathAutocomplete from "./PathAutocomplete";
@@ -64,7 +77,7 @@ import { useCreation } from "./useCreation";
 import FileListFilterPanel from "./FileListFilterPanel";
 import FileListSearchBar from "./FileListSearchBar";
 import FileListFilterPresets from "./FileListFilterPresets";
-import { HAS_SHELL_COMMANDS } from "../../buildConfig";
+import { HAS_SHELL_COMMANDS, HAS_EXTERNAL_TERMINAL } from "../../buildConfig";
 
 type Props = {
   paneId: string;
@@ -73,6 +86,16 @@ type Props = {
 };
 
 
+// 現在のフォルダを OS のファイルマネージャーで開くボタンのラベルキー（OS ごとに名称が違う）。
+const OPEN_IN_FILE_MANAGER_KEY = isMacPlatform()
+  ? "fileList.openCurrentInFinder"
+  : /Windows/.test(navigator.userAgent)
+    ? "fileList.openCurrentInFileManager"
+    : "fileList.openCurrentInFileManagerLinux";
+
+// URL 形式のスキーム（sftp:// 等）を持つ仮想パスはローカルのファイルマネージャーでは開けない。
+const URL_SCHEME_RE = /^[a-z][a-z0-9+.-]*:\/\//i;
+
 export default function FileList({ paneId, tab, onSelectFile }: Props) {
   const { t } = useTranslation();
   const { dispatch, setActivePaneId, setActiveTreePath } = useLayout();
@@ -80,7 +103,7 @@ export default function FileList({ paneId, tab, onSelectFile }: Props) {
   const { enabled: compareEnabled, registerEntries, paneEntries } = useCompare();
   const { push: pushUndo } = useUndo();
   const { enqueue } = useOperationQueue();
-  const [{ showColumnDividers, showRowDividers, autoCalcDirSizes, fileAssociations, previewExtConfig, iconSet }, setUiSettings] = useUiSettings();
+  const [{ showColumnDividers, showRowDividers, autoCalcDirSizes, fileAssociations, previewExtConfig, iconSet, terminalShell, externalTerminal }, setUiSettings] = useUiSettings();
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [focusedIndex, setFocusedIndex] = useState(0);
   const [renamingPath, setRenamingPath] = useState<string | null>(null);
@@ -91,7 +114,6 @@ export default function FileList({ paneId, tab, onSelectFile }: Props) {
   const [dragOverDir, setDragOverDir] = useState<string | null>(null);
   const {
     propertiesPath, setPropertiesPath,
-    archiveBrowserPath, setArchiveBrowserPath,
     showBatchRename, setShowBatchRename,
     diffPaths, setDiffPaths,
     compressTargets, setCompressTargets,
@@ -149,12 +171,19 @@ export default function FileList({ paneId, tab, onSelectFile }: Props) {
   const homeMenuRef = useRef<HTMLDivElement>(null);
   const [patternDialog, setPatternDialog] = useState<"add" | "remove" | null>(null);
   const [patternInput, setPatternInput] = useState("");
-  const [volumes, setVolumes] = useState<{ path: string; label: string; kind: "fixed" | "removable" | "unknown" }[]>([]);
+  const [volumes, setVolumes] = useState<{ path: string; label: string; kind: "fixed" | "removable" | "unknown" | "wsl" }[]>([]);
   const [homeBookmarks, setHomeBookmarks] = useState<{ name: string; path: string }[]>([]);
   const [homeRecent, setHomeRecent] = useState<string[]>([]);
   const [rubberBand, setRubberBand] = useState<{ x1: number; y1: number; x2: number; y2: number } | null>(null);
   const rubberBandStartRef = useRef<{ x: number; y: number; containerRect: DOMRect } | null>(null);
-  const gridContainerRef = useRef<HTMLDivElement>(null);
+  const gridContainerRef = useRef<HTMLDivElement | null>(null);
+  // グリッドのスクロール親（サムネイルの IntersectionObserver の root）。
+  // 初回描画で null にならないよう state でも保持する。
+  const [gridScrollEl, setGridScrollEl] = useState<HTMLDivElement | null>(null);
+  const setGridContainer = useCallback((el: HTMLDivElement | null) => {
+    gridContainerRef.current = el;
+    setGridScrollEl(el);
+  }, []);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const quickJumpBufferRef = useRef("");
   const quickJumpTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -213,6 +242,13 @@ export default function FileList({ paneId, tab, onSelectFile }: Props) {
     onNavigateReset: () => navResetRef.current(),
   });
 
+  // --- 詳細一覧の Git / タグ列 ---
+  const { getTags: getFileTags } = useTags();
+  // Git 列を表示しているときだけ取得する（entries が変わるたびに取り直す）
+  const gitStatusMap = useGitStatusMap({ enabled: visibleCols.has("git"), currentPath, entries });
+  const gitStatusOf = useCallback((path: string) => gitStatusMap.get(path), [gitStatusMap]);
+  const tagsOf = useCallback((path: string) => getFileTags(path).join(", "), [getFileTags]);
+
   // --- Filter / Search / Sort (extracted to useFileFilter) ---
   const {
     searchQuery, setSearchQuery,
@@ -233,10 +269,9 @@ export default function FileList({ paneId, tab, onSelectFile }: Props) {
     displayEntries,
     isRecursiveActive,
     isContentActive,
-  } = useFileFilter({ entries, currentPath, tabId: tab.id });
+  } = useFileFilter({ entries, currentPath, tabId: tab.id, gitStatusOf, tagsOf });
 
   const { colorLabels, setColorLabel: handleSetColorLabel } = useColorLabels();
-  const { getTags: getFileTags } = useTags();
   // 移動/リネームでタグ・カラーラベルを付け替える
   const followPathChange = useFollowPathChange();
   // 右クリックから開くタグ編集ダイアログの対象パス（null = 閉じている）
@@ -339,7 +374,7 @@ export default function FileList({ paneId, tab, onSelectFile }: Props) {
 
   // ドライブ一覧の再取得（ホーム表示・抜き差し時に共用）。
   const reloadVolumes = useCallback(() => {
-    invoke<{ path: string; label: string; kind: "fixed" | "removable" | "unknown" }[]>("list_volumes")
+    invoke<{ path: string; label: string; kind: "fixed" | "removable" | "unknown" | "wsl" }[]>("list_volumes")
       .then(setVolumes)
       .catch(() => {});
   }, []);
@@ -380,7 +415,11 @@ export default function FileList({ paneId, tab, onSelectFile }: Props) {
   }, [focusedIndex]);
 
   const navigateUp = useCallback(async () => {
-    const parent = await invoke<string | null>("get_parent_dir", { path: currentPath });
+    // archive:// は get_parent_dir が受け付けないため、親はフロントで計算する
+    // （内側なら 1 段上、ルートならアーカイブのあるディスク上のフォルダ）。
+    const parent = isArchivePath(currentPath)
+      ? archiveParentPath(currentPath)
+      : await invoke<string | null>("get_parent_dir", { path: currentPath });
     if (parent) navigateUser(parent);
   }, [currentPath, navigateUser]);
 
@@ -388,7 +427,9 @@ export default function FileList({ paneId, tab, onSelectFile }: Props) {
   // ブックマークのラベル一覧からファイルを開いたときに使う。移動先の一覧が
   // 読み込まれるのを待ってから選択したいので、パスを保留して entries の
   // 到着後に解決する。
-  const pendingRevealRef = useRef<string | null>(null);
+  // 新しいタブとして開かれた直後なら、予約されていた選択項目を引き継ぐ
+  const pendingRevealRef = useRef<string | null>(peekPendingReveal(tab.id));
+  useEffect(() => clearPendingReveal(tab.id), [tab.id]);
 
   useEffect(() => {
     const handler = (e: Event) => {
@@ -523,6 +564,8 @@ export default function FileList({ paneId, tab, onSelectFile }: Props) {
   // 同じくアドレスバー。⌘L で開き、入力モードを抜けたら畳み直す。
   const [pathBarOpen, setPathBarOpen] = useState(false);
   const [pathBarOpenSignal, setPathBarOpenSignal] = useState(0);
+  // パスコピー直後だけアイコンをチェックに替えて、コピーできたことを伝える。
+  const [pathCopied, setPathCopied] = useState(false);
   const openPathBar = useCallback(() => {
     setPathBarOpen(true);
     setPathBarOpenSignal((n) => n + 1);
@@ -547,17 +590,18 @@ export default function FileList({ paneId, tab, onSelectFile }: Props) {
     // 名前列に最低限残したい幅 + アイコン/余白のぶん。
     const NAME_MIN = 150;
     const CHROME = 44;
-    // 優先度の低いものから外す（種類 → 拡張子 → 更新日 → サイズ）。
-    const dropOrder: OptionalCol[] = ["type", "ext", "modified", "size"];
-
+    // 優先度の低いものから外す（COL_DROP_ORDER の先頭から）。
     const kept = new Set(wanted);
     const used = () => [...kept].reduce((sum, c) => sum + colWidths[c], 0);
-    for (const col of dropOrder) {
+    for (const col of COL_DROP_ORDER) {
       if (paneWidth - CHROME - used() >= NAME_MIN) break;
       kept.delete(col);
     }
     return wanted.filter((c) => kept.has(c));
   }, [visibleCols, colWidths, paneWidth]);
+  // 畳まれずに実際に描画される列だけ、行ごとの Git 状態・タグ文字列を求める
+  const showGitCol = visibleColsList.includes("git");
+  const showTagsCol = visibleColsList.includes("tags");
   const gridTemplate = useMemo(
     () =>
       `auto minmax(120px, 1fr) ${visibleColsList
@@ -627,21 +671,20 @@ export default function FileList({ paneId, tab, onSelectFile }: Props) {
     );
   }, [filteredEntries, focusedIndex, selected]);
 
-  const ARCHIVE_EXTS = new Set(["zip", "tar.gz", "tgz"]);
-  const isArchive = (entry: FileEntry) =>
-    !entry.isDir && (
-      ARCHIVE_EXTS.has(entry.extension?.toLowerCase() ?? "") ||
-      entry.name.toLowerCase().endsWith(".tar.gz")
-    );
-
   const onEntryDoubleClick = useCallback((entry: FileEntry) => {
     const ext = (entry.extension ?? "").toLowerCase();
+    const inArchive = isArchivePath(entry.path);
     if (entry.isDir) {
       navigateUser(entry.path);
     } else if (isMtpPath(entry.path)) {
       // MTP 上のファイルは実体へ直接アクセスできないため、ローカルへ
       // ダウンロードして取得する（保存先はダイアログで選択）。
       downloadMtpEntry(entry);
+    } else if (inArchive && (isArchiveEntry(entry) || fileAssociations[ext])) {
+      // アーカイブ内のファイルはディスク上に実体が無い。ネストしたアーカイブの
+      // 閲覧（list_archive / read_dir は非対応）や外部アプリでの起動はできないため、
+      // 取り出してから開くよう案内する。
+      showToast(t("preview.extractToOpen"));
     } else if (fileAssociations[ext]) {
       // 拡張子にアプリの関連付けが指定されていれば、内蔵ビューア（アーカイブ・
       // 画像・テキスト）より優先して、指定アプリで自動的に開く。
@@ -649,8 +692,13 @@ export default function FileList({ paneId, tab, onSelectFile }: Props) {
       invoke("open_with_app", { filePath: entry.path, appPath: fileAssociations[ext] }).catch((e) => {
         showToast(t("fileList.openWithAppFailed", { error: String(e) }));
       });
-    } else if (isArchive(entry)) {
-      setArchiveBrowserPath(entry.path);
+    } else if (isArchiveEntry(entry)) {
+      // 圧縮ファイルは通常のタブで仮想フォルダ（archive://…!/）として開く。
+      navigateUser(toArchiveRoot(entry.path));
+    } else if (inArchive && IMAGE_EXTS.has(ext)) {
+      // ImageViewer は convertFileSrc（asset プロトコル）で読むため仮想パスを
+      // 表示できない。read_file_as_data_url で読むクイックプレビューで開く。
+      setQuickPreviewPath(entry.path);
     } else if (IMAGE_EXTS.has(ext)) {
       const siblings = filteredEntries
         .filter((e) => !e.isDir && IMAGE_EXTS.has((e.extension ?? "").toLowerCase()))
@@ -668,18 +716,23 @@ export default function FileList({ paneId, tab, onSelectFile }: Props) {
       // 拡張子が未知でも、内容がテキストと判定できればプレビューで表示する
       // （プレビューできない形式をできるだけ減らす）。バイナリと判定された
       // 場合のみ従来どおり OS 既定アプリで開く。
+      // アーカイブ内のバイナリは OS 既定アプリへ渡せない（実体が無い）ので案内に留める。
+      const openBinary = () => {
+        if (inArchive) showToast(t("preview.extractToOpen"));
+        else openWithDefaultApp(entry.path).catch(console.error);
+      };
       invoke<{ isText: boolean }>("read_text_file_sniffed", { path: entry.path, maxBytes: 8192 })
         .then((r) => {
           if (r.isText) setQuickPreviewPath(entry.path);
-          else openWithDefaultApp(entry.path).catch(console.error);
+          else openBinary();
         })
-        .catch(() => openWithDefaultApp(entry.path).catch(console.error));
+        .catch(openBinary);
     }
   }, [navigateUser, filteredEntries, fileAssociations, previewExtConfig, setQuickPreviewPath]);
 
   const startRename = useCallback((entry: FileEntry) => {
-    if (isMtpPath(entry.path)) {
-      showToast(t("mtp.renameNotSupported"));
+    if (isMtpPath(entry.path) || isArchivePath(entry.path)) {
+      showToast(t(isArchivePath(entry.path) ? "fileList.archiveReadOnly" : "mtp.renameNotSupported"));
       return;
     }
     setRenamingPath(entry.path);
@@ -718,8 +771,9 @@ export default function FileList({ paneId, tab, onSelectFile }: Props) {
     if (paths.length === 0) return;
     // 端末（MTP）は取り出し専用。ここで止めないと確認ダイアログまで出したうえで
     // Rust 側に弾かれ、消えたのか消えていないのか分からない終わり方になる。
-    if (paths.some(isMtpPath)) {
-      showToast(t("mtp.deleteNotSupported"));
+    // アーカイブ内（archive://）も読み取り専用なので同様に止める。
+    if (paths.some((p) => isMtpPath(p) || isArchivePath(p))) {
+      showToast(t(paths.some(isArchivePath) ? "fileList.archiveReadOnly" : "mtp.deleteNotSupported"));
       return;
     }
     const names = paths.map((p) => p.split(/[\\/]/).pop()).join(", ");
@@ -735,8 +789,8 @@ export default function FileList({ paneId, tab, onSelectFile }: Props) {
 
   const handleDeletePermanent = useCallback(async (paths: string[]) => {
     if (paths.length === 0) return;
-    if (paths.some(isMtpPath)) {
-      showToast(t("mtp.deleteNotSupported"));
+    if (paths.some((p) => isMtpPath(p) || isArchivePath(p))) {
+      showToast(t(paths.some(isArchivePath) ? "fileList.archiveReadOnly" : "mtp.deleteNotSupported"));
       return;
     }
     const names = paths.map((p) => p.split(/[\\/]/).pop()).join(", ");
@@ -766,7 +820,8 @@ export default function FileList({ paneId, tab, onSelectFile }: Props) {
 
   const handleCopy = useCallback((paths: string[]) => {
     setClipboard({ paths, mode: "copy" });
-    if (paths.some(isMtpPath)) {
+    // archive:// も同様に OS からは見えない仮想パスなので載せない。
+    if (paths.some((p) => isMtpPath(p) || isArchivePath(p))) {
       // mtp:// は端末内の仮想パスで、他アプリからは開けないので OS クリップ
       // ボードには載せない。代わりに以前のファイルリストを消しておく。残したまま
       // だと貼り付け時にそちらが優先され、コピーしたつもりのない物が貼られる。
@@ -779,8 +834,9 @@ export default function FileList({ paneId, tab, onSelectFile }: Props) {
   const handleCut = useCallback((paths: string[]) => {
     // 端末（MTP）上のファイルは削除・移動に対応していないため切り取れない。
     // コピーなら「取り出し」として貼り付けられる。
-    if (paths.some(isMtpPath)) {
-      showToast(t("mtp.cutNotSupported"));
+    // アーカイブ内（archive://）は読み取り専用なので同様に切り取れない。
+    if (paths.some((p) => isMtpPath(p) || isArchivePath(p))) {
+      showToast(t(paths.some(isArchivePath) ? "fileList.archiveReadOnly" : "mtp.cutNotSupported"));
       return;
     }
     setClipboard({ paths, mode: "cut" });
@@ -844,7 +900,8 @@ export default function FileList({ paneId, tab, onSelectFile }: Props) {
     // ただしアプリ内クリップボードが端末（MTP）上のファイルなら OS 側は見ない。
     // mtp:// は OS クリップボードに載せられないため、載っているのは以前の別の
     // コピーであり、優先すると意図しない物が貼られる。
-    if (!clipboard?.paths.some(isMtpPath)) {
+    // archive:// も同じ理由（OS クリップボードに載せていない）で OS 側を見ない。
+    if (!clipboard?.paths.some((p) => isMtpPath(p) || isArchivePath(p))) {
       try {
         const os = await invoke<{ paths: string[]; cut: boolean } | null>("clipboard_get_file_list");
         if (os && os.paths.length > 0) {
@@ -854,6 +911,16 @@ export default function FileList({ paneId, tab, onSelectFile }: Props) {
       } catch { /* ignore */ }
     }
     if (!source) return;
+
+    // アーカイブ内（archive://）への貼り付けは書き込み非対応（MTP 宛先と同じ扱い）。
+    if (isArchivePath(currentPath)) {
+      showToast(t("fileList.archiveReadOnly"));
+      return;
+    }
+    // アーカイブ内のファイルを貼り付けで取り出すのは今回は非対応（将来課題:
+    // extract_archive_entries へ振り分ける）。copy_item に仮想パスを渡すと失敗する
+    // ため、ここで止める。取り出しは右クリックの「取り出し…」を使う。
+    if (source.paths.some(isArchivePath)) return;
 
     // 端末（MTP）が絡む貼り付けは通常のファイル操作として扱えない。
     //  - MTP → ローカル: コピー/移動ではなく「取り出し（ダウンロード）」
@@ -901,7 +968,7 @@ export default function FileList({ paneId, tab, onSelectFile }: Props) {
       if (resolution === "cancel") return;
     }
 
-    const resolvedOps: Array<{ src: string; dest: string }> = [];
+    const resolvedOps: Array<{ src: string; dest: string; overwrite: boolean }> = [];
     for (const op of ops) {
       const isConflict = conflicts.some((c) => c.src === op.src);
       let dest = op.dest;
@@ -909,7 +976,7 @@ export default function FileList({ paneId, tab, onSelectFile }: Props) {
         if (resolution === "skip") continue;
         if (resolution === "rename") dest = await generateUniqueName(op.dest);
       }
-      resolvedOps.push({ src: op.src, dest });
+      resolvedOps.push({ src: op.src, dest, overwrite: isConflict && resolution === "overwrite" });
     }
 
     if (resolvedOps.length === 0) return;
@@ -919,18 +986,23 @@ export default function FileList({ paneId, tab, onSelectFile }: Props) {
       : t("fileList.queueMove", { count: resolvedOps.length, dest: currentPath.split(/[\\/]/).pop() ?? currentPath });
 
     enqueue(
-      resolvedOps.map(({ src, dest }) => ({
+      resolvedOps.map(({ src, dest, overwrite }) => ({
         op: mode === "copy"
-          ? { type: "copy" as const, src, dest, overwrite: resolution === "overwrite" }
-          : { type: "move" as const, src, dest, overwrite: resolution === "overwrite" },
+          ? { type: "copy" as const, src, dest, overwrite }
+          : { type: "move" as const, src, dest, overwrite },
         label: src.split(/[\\/]/).pop() ?? src,
       })),
       groupLabel
     );
 
     if (mode === "cut") {
-      const originalDir = resolvedOps[0].src.replace(/[\\/][^\\/]+$/, "");
-      pushUndo({ type: "move", srcPaths: resolvedOps.map((o) => o.src), destDir: currentPath, originalDir });
+      // TODO(ai-organize): Undo is pushed at enqueue time, so failed/cancelled moves are recorded.
+      // Spec 5.4: push on queue-group completion with only the succeeded items (needs per-group completion in the operation queue).
+      pushUndo({
+        type: "batch",
+        label: t("undo.labelMove", { count: resolvedOps.length }),
+        steps: resolvedOps.map((o) => ({ kind: "move" as const, from: o.src, to: o.dest })),
+      });
       setClipboard(null);
       // 切り取りの貼り付け後はエクスプローラー同様 OS クリップボードも空にする
       if (fromOs) invoke("clipboard_clear_file_list").catch(() => {});
@@ -966,8 +1038,9 @@ export default function FileList({ paneId, tab, onSelectFile }: Props) {
     if (paths.length === 0) return;
     // mtp:// は通常のファイルシステムに無いため、圧縮側では黙って捨てられて
     // 中身ゼロのアーカイブができていた（Rust 側でも弾くが、ここで理由を出す）。
-    if (paths.some(isMtpPath)) {
-      showToast(t("mtp.compressNotSupported"));
+    // アーカイブ内（archive://）のファイルも実体が無いため直接は圧縮できない。
+    if (paths.some((p) => isMtpPath(p) || isArchivePath(p))) {
+      showToast(t(paths.some(isArchivePath) ? "fileList.archiveReadOnly" : "mtp.compressNotSupported"));
       return;
     }
     setCompressTargets(paths);
@@ -1003,6 +1076,13 @@ export default function FileList({ paneId, tab, onSelectFile }: Props) {
     refreshOsClipboardState();
     setBgMenu({ x: e.clientX, y: e.clientY });
   }, [refreshOsClipboardState]);
+
+  // 外部ターミナル起動。MAS は App Sandbox で外部プロセスを起動できないため出さない。
+  const canOpenExternalTerminal = HAS_EXTERNAL_TERMINAL;
+
+  const openExternalTerminalAt = (dirPath: string) => {
+    invoke("open_external_terminal", { dirPath, terminal: externalTerminal || null, shell: terminalShell || null }).catch(console.error);
+  };
 
   const focusSearch = useCallback(() => {
     searchInputRef.current?.focus();
@@ -1103,6 +1183,13 @@ export default function FileList({ paneId, tab, onSelectFile }: Props) {
       const destDir = otherEntries[0].path.replace(/[\\/][^\\/]+$/, "");
       // 端末（MTP）が絡む場合は copy_item ではなく取り出しコマンドへ振り分ける。
       // 貼り付け・D&D と同じ理由で、mtp:// は通常のファイルパスとして扱えない。
+      // アーカイブ内（archive://）への書き込みは非対応。アーカイブ内からのコピー
+      // （取り出し）も今回は非対応（将来課題。取り出しは右クリックの「取り出し…」）。
+      if (isArchivePath(destDir)) {
+        showToast(t("fileList.archiveReadOnly"));
+        return;
+      }
+      if (paths.some(isArchivePath)) return;
       const mtpPlan = planMtpTransfer(paths, destDir);
       if (mtpPlan.unsupported) {
         showToast(t("mtp.writeNotSupported"));
@@ -1129,7 +1216,8 @@ export default function FileList({ paneId, tab, onSelectFile }: Props) {
             continue;
           }
         }
-        resolvedOps.push({ src, dest, overwrite: true });
+        // 上書きは衝突ダイアログで「上書き」を選んだ項目に限る。
+        resolvedOps.push({ src, dest, overwrite: existsList[i] });
       }
       if (resolvedOps.length > 0) {
         enqueue(
@@ -1143,7 +1231,12 @@ export default function FileList({ paneId, tab, onSelectFile }: Props) {
       if (!otherEntries || otherEntries.length === 0) return;
       const destDir = otherEntries[0].path.replace(/[\\/][^\\/]+$/, "");
       // 端末（MTP）は書き込みも端末側の削除も非対応なので、移動は成立しない。
-      // 取り出し（コピー）で受け取るよう促す。
+      // 取り出し（コピー）で受け取るよう促す。アーカイブ内（archive://）も
+      // 読み取り専用なので、宛先・移動元のどちらに含まれても移動しない。
+      if (isArchivePath(destDir) || paths.some(isArchivePath)) {
+        showToast(t("fileList.archiveReadOnly"));
+        return;
+      }
       const mtpPlan = planMtpTransfer(paths, destDir);
       if (mtpPlan.unsupported || mtpPlan.downloads.length > 0) {
         showToast(t(mtpPlan.unsupported ? "mtp.writeNotSupported" : "mtp.cutNotSupported"));
@@ -1152,7 +1245,25 @@ export default function FileList({ paneId, tab, onSelectFile }: Props) {
       }
       const destPaths = paths.map((src) => `${destDir}/${src.split(/[\\/]/).pop()!}`);
       const existsList = await invoke<boolean[]>("paths_exist", { paths: destPaths });
-      const resolvedOps = paths.map((src, i) => ({ src, dest: destPaths[i], overwrite: existsList[i] }));
+      // 隣のペインへのコピーと同じく、衝突した項目は1件ずつ確認する。
+      // 以前は確認なしで上書きしており、移動先の同名ファイルが消えていた。
+      const resolvedOps: Array<{ src: string; dest: string; overwrite: boolean }> = [];
+      for (const [i, src] of paths.entries()) {
+        const dest = destPaths[i];
+        if (existsList[i]) {
+          const resolution = await new Promise<ConflictResolution>((resolve) => setConflictInfo({ files: [{ src, dest }], resolve }));
+          setConflictInfo(null);
+          if (resolution === "cancel") return;
+          if (resolution === "skip") continue;
+          if (resolution === "rename") {
+            const unique = await generateUniqueName(dest);
+            resolvedOps.push({ src, dest: unique, overwrite: false });
+            continue;
+          }
+        }
+        // 上書きは衝突ダイアログで「上書き」を選んだ項目に限る。
+        resolvedOps.push({ src, dest, overwrite: existsList[i] });
+      }
       if (resolvedOps.length > 0) {
         enqueue(
           resolvedOps.map(({ src, dest, overwrite }) => ({ op: { type: "move" as const, src, dest, overwrite }, label: src.split(/[\\/]/).pop() ?? src })),
@@ -1222,6 +1333,15 @@ export default function FileList({ paneId, tab, onSelectFile }: Props) {
       // - ローカル → MTP / MTP → MTP: 書き込み非対応
       // ここで振り分けないと mtp:// の仮想パスが move_item に渡り、
       // 「絶対パスを指定してください」で失敗する。
+      // アーカイブ内（archive://）へのドロップは書き込み非対応（MTP 宛先と同じ扱い）。
+      if (isArchivePath(dropDirRaw)) {
+        showToast(t("fileList.archiveReadOnly"));
+        return;
+      }
+      // アーカイブ内 → ディスクへのドラッグによる取り出しは今回は非対応（将来課題:
+      // extract_archive_entries へ振り分ける）。move_item に仮想パスを渡すと失敗する
+      // ため何もしない。取り出しは右クリックの「取り出し…」を使う。
+      if (srcPaths.some(isArchivePath)) return;
       const plan = planMtpTransfer(srcPaths, dropDirRaw);
       if (plan.unsupported) {
         showToast(t("mtp.writeNotSupported"));
@@ -1278,17 +1398,13 @@ export default function FileList({ paneId, tab, onSelectFile }: Props) {
         t("fileList.queueMoveTo", { dest: dropDir.split(/[\\/]/).pop() || dropDir })
       );
 
-      // 全件が同じ親フォルダからの移動なら Undo（元の場所へ戻す）を積む。
-      // 再帰検索結果など出所が混在する場合は戻し先が一意でないため積まない。
-      const parents = new Set(resolvedOps.map((o) => o.src.replace(/[\\/][^\\/]+$/, "")));
-      if (parents.size === 1) {
-        pushUndo({
-          type: "move",
-          srcPaths: resolvedOps.map((o) => o.src),
-          destDir: dropDir,
-          originalDir: [...parents][0],
-        });
-      }
+      // TODO(ai-organize): Undo is pushed at enqueue time, so failed/cancelled moves are recorded.
+      // Spec 5.4: push on queue-group completion with only the succeeded items (needs per-group completion in the operation queue).
+      pushUndo({
+        type: "batch",
+        label: t("undo.labelMove", { count: resolvedOps.length }),
+        steps: resolvedOps.map((o) => ({ kind: "move" as const, from: o.src, to: o.dest })),
+      });
     } catch (e) {
       console.error("[drop move]", e);
       setError(t("fileList.failedMove"));
@@ -1340,6 +1456,8 @@ export default function FileList({ paneId, tab, onSelectFile }: Props) {
   // 判定が甘くても誤って移動することはない。
   const parentDirPath = useMemo(() => {
     if (!currentPath) return null;
+    // アーカイブ内は "!/" の区切りがあるため文字列の末尾を削る方式では求まらない。
+    if (isArchivePath(currentPath)) return archiveParentPath(currentPath);
     const trimmed = currentPath.replace(/[\\/]+$/, "");
     if (!trimmed) return null;                       // "/" 自体
     if (/^[A-Za-z]:$/.test(trimmed)) return null;    // "C:\" 自体
@@ -1349,7 +1467,9 @@ export default function FileList({ paneId, tab, onSelectFile }: Props) {
   }, [currentPath]);
   const hasParentDir = parentDirPath !== null;
   const parentDirName = parentDirPath
-    ? parentDirPath.split(/[\\/]/).filter(Boolean).pop() ?? parentDirPath
+    ? isArchivePath(parentDirPath)
+      ? archiveDisplayName(parentDirPath)
+      : parentDirPath.split(/[\\/]/).filter(Boolean).pop() ?? parentDirPath
     : "";
   const onUpDrop = useCallback(async (e: React.DragEvent) => {
     e.preventDefault();
@@ -1358,7 +1478,10 @@ export default function FileList({ paneId, tab, onSelectFile }: Props) {
     if (!currentPath) return;
     const srcPaths = readDragPaths(e);
     if (srcPaths.length === 0) return;
-    const parent = await invoke<string | null>("get_parent_dir", { path: currentPath });
+    // archive:// は get_parent_dir が受け付けないため親はフロントで計算する。
+    const parent = isArchivePath(currentPath)
+      ? archiveParentPath(currentPath)
+      : await invoke<string | null>("get_parent_dir", { path: currentPath });
     if (parent) await dropMove(srcPaths, parent);
   }, [currentPath, dropMove]);
 
@@ -1439,6 +1562,7 @@ export default function FileList({ paneId, tab, onSelectFile }: Props) {
         // Ctrl+Shift+N → 新規フォルダ
         if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === "n") {
           e.preventDefault();
+          if (isArchivePath(currentPath)) return; // アーカイブ内は読み取り専用
           setCreatingName(t("fileList.newFolder"));
           setCreatingType("dir");
           return;
@@ -1446,6 +1570,7 @@ export default function FileList({ paneId, tab, onSelectFile }: Props) {
         // Ctrl+N → 新規ファイル
         if (e.ctrlKey && !e.shiftKey && e.key.toLowerCase() === "n") {
           e.preventDefault();
+          if (isArchivePath(currentPath)) return; // アーカイブ内は読み取り専用
           setCreatingName(`${t("fileList.newFolder")}.txt`);
           setCreatingType("file");
           return;
@@ -1467,6 +1592,8 @@ export default function FileList({ paneId, tab, onSelectFile }: Props) {
             // 表示中はフォーカスがリスト側に残るため、閉じる方向も
             // ここでトグルとして扱う。
             e.stopPropagation();
+            // アーカイブ内（archive://）のファイルは Rust 側の read_text_file 等が
+            // 仮想パスを透過的に読めるのでプレビューできる。ここで止めるのは MTP だけ。
             if (!quickPreviewPath && isMtpPath(focused!.path)) {
               // 端末上のファイルは実体へ直接アクセスできないため読めない。
               showToast(t("mtp.previewNotSupported"));
@@ -1653,6 +1780,35 @@ export default function FileList({ paneId, tab, onSelectFile }: Props) {
           openSignal={pathBarOpenSignal}
           onDeactivate={() => setPathBarOpen(false)}
         />
+        {/* 現在のフォルダを OS のファイルマネージャーで開く。仮想パス（アーカイブ / MTP / URL 形式）では無効。 */}
+        <button
+          onClick={() => {
+            if (!currentPath) return;
+            invoke("open_in_file_manager", { dirPath: currentPath }).catch(console.error);
+          }}
+          disabled={!currentPath || isArchivePath(currentPath) || isMtpPath(currentPath) || URL_SCHEME_RE.test(currentPath)}
+          className="px-1 py-0.5 rounded transition-colors flex items-center shrink-0 disabled:opacity-30"
+          style={{ color: "var(--kf-text-muted)" }}
+          title={t(OPEN_IN_FILE_MANAGER_KEY)}
+        >
+          <Icon name="open_in_new" size={14} />
+        </button>
+        {/* 現在のパスをクリップボードへ。右クリックメニューにも同じ操作があるが、
+            パス欄の隣にあるほうが「今見えているパスを渡したい」ときに早い。 */}
+        <button
+          onClick={() => {
+            if (!currentPath) return;
+            handleCopyPath([currentPath]);
+            setPathCopied(true);
+            setTimeout(() => setPathCopied(false), 1200);
+          }}
+          disabled={!currentPath}
+          className="px-1 py-0.5 rounded transition-colors flex items-center shrink-0 disabled:opacity-30"
+          style={{ color: pathCopied ? "var(--kf-accent)" : "var(--kf-text-muted)" }}
+          title={t("fileList.copyPath")}
+        >
+          <Icon name={pathCopied ? "check" : "content_copy"} size={14} />
+        </button>
       </div>
       )}
 
@@ -1693,7 +1849,9 @@ export default function FileList({ paneId, tab, onSelectFile }: Props) {
         {density !== "minimal" && (
         <button
           onClick={() => { setCreatingName(t("fileList.newFolder")); setCreatingType("dir"); }}
-          className="flex items-center px-1 py-0.5 rounded opacity-50 hover:opacity-100 transition-opacity"
+          // アーカイブ内（archive://）は読み取り専用のため作成できない
+          disabled={isArchivePath(currentPath)}
+          className="flex items-center px-1 py-0.5 rounded opacity-50 hover:opacity-100 disabled:opacity-20 disabled:pointer-events-none transition-opacity"
           style={{ color: "var(--kf-text-muted)" }}
           title={`${t("fileList.newFolderLabel")} (Ctrl+Shift+N)`}
         >
@@ -1703,7 +1861,8 @@ export default function FileList({ paneId, tab, onSelectFile }: Props) {
         {density !== "minimal" && (
         <button
           onClick={() => { setCreatingName(`${t("fileList.newFolder")}.txt`); setCreatingType("file"); }}
-          className="flex items-center px-1 py-0.5 rounded opacity-50 hover:opacity-100 transition-opacity"
+          disabled={isArchivePath(currentPath)}
+          className="flex items-center px-1 py-0.5 rounded opacity-50 hover:opacity-100 disabled:opacity-20 disabled:pointer-events-none transition-opacity"
           style={{ color: "var(--kf-text-muted)" }}
           title={`${t("fileList.newFileLabel")} (Ctrl+N)`}
         >
@@ -1895,7 +2054,7 @@ export default function FileList({ paneId, tab, onSelectFile }: Props) {
       ) : currentPath && viewMode !== "details" ? (
         /* サムネイル表示 / 一覧表示（どちらもタイルを並べる同じ土台を使う） */
         <div
-          ref={gridContainerRef}
+          ref={setGridContainer}
           className="flex-1 overflow-y-auto p-2 relative"
           onMouseDown={onGridMouseDown}
           onContextMenu={handleBgContextMenu}
@@ -2022,14 +2181,7 @@ export default function FileList({ paneId, tab, onSelectFile }: Props) {
                       <Icon name="keep" size={12} title={t("fileList.pinned")} style={{ position: "absolute", top: 2, right: 2, color: "var(--kf-accent)", zIndex: 1 }} />
                     )}
                       {isImg && !entry.isDir && !isCompact ? (
-                        <img
-                          src={convertFileSrc(entry.path)}
-                          alt={entry.name}
-                          className="w-full h-full object-cover"
-                          // 画像自体のネイティブドラッグを無効化（親タイルの D&D 移動を優先）
-                          draggable={false}
-                          onError={(e) => { (e.currentTarget as HTMLImageElement).style.display = "none"; }}
-                        />
+                        <Thumbnail entry={entry} size={gridItemSize} isSelected={isSelected} scrollRoot={gridScrollEl} />
                       ) : (
                         <FileIcon entry={entry} isSelected={isSelected} size={isCompact ? 16 : Math.round(gridItemSize * 0.42)} />
                       )}
@@ -2081,7 +2233,6 @@ export default function FileList({ paneId, tab, onSelectFile }: Props) {
               {headerCell("name", t("fileList.colName"))}
             </div>
             {visibleColsList.map((col, colIdx, colArr) => {
-              const labels: Record<OptionalCol, string> = { size: t("fileList.colSize"), modified: t("fileList.colDate"), ext: t("fileList.colExt"), type: t("fileList.colType") };
               const isLastCol = colIdx === colArr.length - 1;
               return (
                 <div key={col} data-col={col} className="flex items-center justify-end relative" style={{ minWidth: 0, paddingLeft: 6, paddingRight: 6, ...(showColumnDividers && !isLastCol ? { borderRight: "1px solid var(--kf-border-soft)" } : {}) }}>
@@ -2094,7 +2245,7 @@ export default function FileList({ paneId, tab, onSelectFile }: Props) {
                   />
                   {col === "modified" ? (
                     <div className="flex items-center gap-0.5 justify-end w-full overflow-hidden">
-                      {headerCell(col, labels[col], "text-right justify-end")}
+                      {headerCell(col, colLabel(t, col), "text-right justify-end")}
                       <button
                         className="shrink-0 opacity-50 hover:opacity-100"
                         title={dateRelative ? t("fileList.switchAbsDate") : t("fileList.switchRelDate")}
@@ -2104,7 +2255,7 @@ export default function FileList({ paneId, tab, onSelectFile }: Props) {
                       </button>
                     </div>
                   ) : (
-                    headerCell(col, labels[col], "text-right justify-end")
+                    headerCell(col, colLabel(t, col), "text-right justify-end")
                   )}
                 </div>
               );
@@ -2405,6 +2556,8 @@ export default function FileList({ paneId, tab, onSelectFile }: Props) {
                       onDragLeave={onDragLeave}
                       onDrop={onDrop}
                       labels={rowLabels}
+                      gitStatus={showGitCol ? gitStatusMap.get(entry.path) : undefined}
+                      tagsText={showTagsCol ? tagsOf(entry.path) : undefined}
                     />
                   );
                 })}
@@ -2430,7 +2583,6 @@ export default function FileList({ paneId, tab, onSelectFile }: Props) {
         >
           <div className="px-3 py-1 font-semibold" style={{ color: "var(--kf-text-muted)" }}>{t("fileList.columnVisibility")}</div>
           {ALL_OPTIONAL_COLS.map((col) => {
-            const labels: Record<OptionalCol, string> = { size: t("fileList.colSize"), modified: t("fileList.colDate"), ext: t("fileList.colExt"), type: t("fileList.colType") };
             return (
               <label
                 key={col}
@@ -2449,7 +2601,7 @@ export default function FileList({ paneId, tab, onSelectFile }: Props) {
                     });
                   }}
                 />
-                {labels[col]}
+                {colLabel(t, col)}
               </label>
             );
           })}
@@ -2470,6 +2622,7 @@ export default function FileList({ paneId, tab, onSelectFile }: Props) {
           entries={displayEntries.filter((e) => selected.has(e.path))}
           onClose={() => setShowBatchRename(false)}
           onDone={() => navigate(currentPath)}
+          onPushUndo={pushUndo}
         />
       )}
 
@@ -2499,11 +2652,6 @@ export default function FileList({ paneId, tab, onSelectFile }: Props) {
       {/* タグ編集（右クリックメニューから） */}
       {tagDialogPaths && (
         <TagDialog paths={tagDialogPaths} onClose={() => setTagDialogPaths(null)} />
-      )}
-
-      {/* アーカイブブラウザ */}
-      {archiveBrowserPath && (
-        <ArchiveBrowser archivePath={archiveBrowserPath} onClose={() => setArchiveBrowserPath(null)} />
       )}
 
       {/* 圧縮ダイアログ */}
@@ -2607,12 +2755,15 @@ export default function FileList({ paneId, tab, onSelectFile }: Props) {
               type: "item",
               label: t("fileList.newFolderLabel"),
               icon: "create_new_folder",
+              // アーカイブ内（archive://）は読み取り専用
+              disabled: isArchivePath(currentPath),
               action: () => { setBgMenu(null); setCreatingName(t("fileList.newFolder")); setCreatingType("dir"); },
             },
             {
               type: "item",
               label: t("fileList.newFileLabel"),
               icon: "note_add",
+              disabled: isArchivePath(currentPath),
               action: () => { setBgMenu(null); setCreatingName(`${t("fileList.newFolder")}.txt`); setCreatingType("file"); },
             },
             { type: "separator" },
@@ -2621,27 +2772,51 @@ export default function FileList({ paneId, tab, onSelectFile }: Props) {
               label: t("common.paste"),
               icon: "content_paste",
               shortcut: shortcutLabelFor(bindings, "clipboard.paste"),
-              disabled: !clipboard && !osClipboardHasFiles,
+              disabled: isArchivePath(currentPath) || (!clipboard && !osClipboardHasFiles),
               action: () => handlePaste(),
             },
             { type: "separator" },
+            // AI で整理（ローカルの実フォルダのみ。クラウド・MTP・アーカイブ内などの仮想パスでは出さない）
+            ...(canOrganizeLocally(currentPath)
+              ? [
+                  {
+                    type: "item" as const,
+                    label: t("fileList.aiOrganize"),
+                    icon: "auto_awesome",
+                    action: () => {
+                      setBgMenu(null);
+                      window.dispatchEvent(new CustomEvent(APP_EVENTS.OPEN_ORGANIZE_REQUEST, { detail: { path: currentPath } }));
+                    },
+                  },
+                  { type: "separator" as const },
+                ]
+              : []),
             // 並び替え。列ヘッダのクリックが唯一の入口だったため、
             // 狭いペインでヘッダを畳むとソートできなくなる。ここに逃がす。
             { type: "label", label: t("fileList.sortBy") },
             ...(["name", ...ALL_OPTIONAL_COLS] as SortKey[]).map((key) => ({
               type: "item" as const,
-              label: {
-                name: t("fileList.colName"),
-                size: t("fileList.colSize"),
-                modified: t("fileList.colDate"),
-                ext: t("fileList.colExt"),
-                type: t("fileList.colType"),
-              }[key],
+              label: key === "name" ? t("fileList.colName") : colLabel(t, key),
               icon: sortKey === key ? (sortDir === "asc" ? "arrow_upward" : "arrow_downward") : "swap_vert",
               iconColor: sortKey === key ? "var(--kf-accent)" : undefined,
               action: () => { handleSort(key); setBgMenu(null); },
             })),
             { type: "separator" },
+            ...(canOpenExternalTerminal
+              ? [
+                  {
+                    type: "item" as const,
+                    label: t("fileList.openInExternalTerminal"),
+                    icon: "terminal",
+                    // アーカイブ内（archive://）はディスク上に実体が無いため開けない。
+                    disabled: !currentPath || isMtpPath(currentPath) || isArchivePath(currentPath),
+                    action: () => {
+                      setBgMenu(null);
+                      openExternalTerminalAt(currentPath);
+                    },
+                  },
+                ]
+              : []),
             {
               type: "item",
               label: t("fileList.refreshShort"),
@@ -2665,6 +2840,8 @@ export default function FileList({ paneId, tab, onSelectFile }: Props) {
               label: contextMenu.entry.isDir ? t("common.open") : t("fileList.openDefault"),
               icon: contextMenu.entry.isDir ? "folder_open" : "open_in_new",
               emphasis: true,
+              // アーカイブ内のファイルはディスク上に実体が無く、OS の既定アプリへ渡せない。
+              disabled: !contextMenu.entry.isDir && isArchivePath(contextMenu.entry.path),
               action: () => {
                 if (contextMenu.entry.isDir) navigate(contextMenu.entry.path);
                 else {
@@ -2687,7 +2864,8 @@ export default function FileList({ paneId, tab, onSelectFile }: Props) {
                     label: t("fileList.showInPreview"),
                     icon: "visibility",
                     shortcut: "Space",
-                    // 端末上のファイルは実体を読めないため選べない。
+                    // 端末上のファイルは実体を読めないため選べない。アーカイブ内の
+                    // ファイルは Rust 側が透過的に読めるのでプレビュー可能（加えない）。
                     disabled: isMtpPath(contextMenu.entry.path),
                     action: () => {
                       setContextMenu(null);
@@ -2695,6 +2873,52 @@ export default function FileList({ paneId, tab, onSelectFile }: Props) {
                     },
                   },
                 ]),
+            ...(canOpenExternalTerminal && contextMenu.entry.isDir
+              ? [
+                  {
+                    type: "item" as const,
+                    label: t("fileList.openInExternalTerminal"),
+                    icon: "terminal",
+                    // 端末（MTP）・アーカイブ内のパスは実ファイルシステム上に存在しないため開けない。
+                    disabled: isMtpPath(contextMenu.entry.path) || isArchivePath(contextMenu.entry.path),
+                    action: () => {
+                      setContextMenu(null);
+                      openExternalTerminalAt(contextMenu.entry.path);
+                    },
+                  },
+                ]
+              : []),
+            // アーカイブ内（archive://）の項目を、選んだフォルダへ取り出す。
+            // 取り出しはディスク上のアーカイブ（archivePath）と内側パスの組で指定する。
+            ...(isArchivePath(contextMenu.entry.path)
+              ? [
+                  {
+                    type: "item" as const,
+                    label: t("fileList.extractFromArchive"),
+                    icon: "unarchive",
+                    action: async () => {
+                      setContextMenu(null);
+                      const loc = parseArchivePath(contextMenu.entry.path);
+                      if (!loc) return;
+                      const dest = await openDialog({ directory: true, multiple: false });
+                      if (typeof dest !== "string") return;
+                      const innerPaths = contextMenu.paths
+                        .map((p) => parseArchivePath(p)?.inner)
+                        .filter((s): s is string => !!s);
+                      try {
+                        const n = await invoke<number>("extract_archive_entries", {
+                          archivePath: loc.archive,
+                          innerPaths,
+                          destDir: dest,
+                        });
+                        showToast(t("fileList.extractDone", { count: n }));
+                      } catch (e) {
+                        showToast(t("fileList.extractFailed", { error: String(e) }));
+                      }
+                    },
+                  },
+                ]
+              : []),
             { type: "separator" },
             {
               type: "item",
@@ -2708,8 +2932,8 @@ export default function FileList({ paneId, tab, onSelectFile }: Props) {
               label: t("common.cut"),
               icon: "content_cut",
               shortcut: shortcutLabelFor(bindings, "clipboard.cut"),
-              // 端末（MTP）上のファイルは移動・削除に非対応。コピーだけ許す。
-              disabled: contextMenu.paths.some(isMtpPath),
+              // 端末（MTP）・アーカイブ内のファイルは移動・削除に非対応。コピーだけ許す。
+              disabled: contextMenu.paths.some((p) => isMtpPath(p) || isArchivePath(p)),
               action: () => handleCut(contextMenu.paths),
             },
             {
@@ -2717,7 +2941,8 @@ export default function FileList({ paneId, tab, onSelectFile }: Props) {
               label: t("common.paste"),
               icon: "content_paste",
               shortcut: shortcutLabelFor(bindings, "clipboard.paste"),
-              disabled: !clipboard && !osClipboardHasFiles,
+              // アーカイブ内（archive://）への貼り付けは書き込み非対応。
+              disabled: isArchivePath(currentPath) || (!clipboard && !osClipboardHasFiles),
               action: () => handlePaste(),
             },
             { type: "separator" },
@@ -2726,14 +2951,14 @@ export default function FileList({ paneId, tab, onSelectFile }: Props) {
               label: t("common.rename"),
               icon: "edit",
               shortcut: shortcutLabelFor(bindings, "file.rename"),
-              disabled: contextMenu.paths.length !== 1 || contextMenu.paths.some(isMtpPath),
+              disabled: contextMenu.paths.length !== 1 || contextMenu.paths.some((p) => isMtpPath(p) || isArchivePath(p)),
               action: () => startRename(contextMenu.entry),
             },
             {
               type: "item",
               label: t("fileList.batchRename"),
               icon: "drive_file_rename_outline",
-              disabled: contextMenu.paths.length < 2,
+              disabled: contextMenu.paths.length < 2 || contextMenu.paths.some(isArchivePath),
               action: () => { setContextMenu(null); setShowBatchRename(true); },
             },
             {
@@ -2741,8 +2966,8 @@ export default function FileList({ paneId, tab, onSelectFile }: Props) {
               label: t("fileList.deleteToTrash"),
               icon: "delete",
               shortcut: shortcutLabelFor(bindings, "file.delete"),
-              // 端末（MTP）は取り出し専用。
-              disabled: contextMenu.paths.some(isMtpPath),
+              // 端末（MTP）・アーカイブ内は取り出し専用。
+              disabled: contextMenu.paths.some((p) => isMtpPath(p) || isArchivePath(p)),
               action: () => handleDelete(contextMenu.paths),
             },
             { type: "separator" },
@@ -2750,8 +2975,8 @@ export default function FileList({ paneId, tab, onSelectFile }: Props) {
               type: "item",
               label: t("fileList.compress"),
               icon: "folder_zip",
-              // mtp:// は圧縮側から見えず、中身ゼロのアーカイブになる。
-              disabled: contextMenu.paths.some(isMtpPath),
+              // mtp:// / archive:// は圧縮側から見えず、中身ゼロのアーカイブになる。
+              disabled: contextMenu.paths.some((p) => isMtpPath(p) || isArchivePath(p)),
               action: () => { setContextMenu(null); handleCompress(contextMenu.paths); },
             },
             { type: "separator" },

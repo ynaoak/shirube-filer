@@ -15,7 +15,10 @@ import {
   genId,
 } from "../../store/layoutStore";
 import { Workspace, LayoutNode, PaneNode, Tab } from "../../types/layout";
-import { APP_EVENTS } from "../../lib/appEvents";
+import { undoFileOp, redoFileOp, type UndoDeps } from "../../lib/undoExec";
+import { APP_EVENTS, SETTINGS_OPEN_TAB_EVENT } from "../../lib/appEvents";
+import { setPendingReveal } from "../../lib/pendingReveal";
+import { pathTitle } from "../../lib/terminalPathLinks";
 import { disposeRemovedTerminals } from "../../lib/terminalRegistry";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
@@ -66,6 +69,11 @@ import { useWindowControls, WinCaptionButtons } from "./WindowTitleBar";
 import appIcon from "../../assets/app-icon.png";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import ToastHost from "../common/ToastHost";
+import OrganizePreviewDialog from "../dialogs/OrganizePreviewDialog";
+import { useOrganizeInbox } from "../../hooks/useOrganizeInbox";
+import OrganizeRequestDialog from "../dialogs/OrganizeRequestDialog";
+import { canOrganizeLocally } from "../../lib/organizeLocal";
+import type { OrganizePlan } from "../../lib/organize";
 import { useKeybindings, matchBinding } from "../../store/keybindingStore";
 import { useAddons } from "../../store/addonStore";
 import { useUiSettings } from "../../store/uiSettingsStore";
@@ -253,7 +261,7 @@ function LayoutRootInner() {
   // ルールで watchPath が変更されたディレクトリと一致するものを実行する。
   // セッション単位の seen キャッシュで同一ファイルの二重処理を防ぐ。
   const { rules: autoRules } = useRules();
-  const { addTag: autoAddTag } = useTags();
+  const { addTag: autoAddTag, setFileTags } = useTags();
   const { setColorLabel: autoSetColorLabel } = useColorLabels();
   const ruleSeenRef = useRef(new Set<string>());
   useEffect(() => {
@@ -283,35 +291,81 @@ function LayoutRootInner() {
     if (saved === "home" || saved === "bookmark") return saved;
     return "tree";
   });
+  // 履歴は ref を正とする。setState の updater は遅延実行されうるので、
+  // 取り出しと両スタックの更新は同期的に ref 上で行い、state は再描画用に写す。
+  const undoStackRef = useRef<FileOp[]>([]);
+  const redoStackRef = useRef<FileOp[]>([]);
   const [undoStack, setUndoStack] = useState<FileOp[]>([]);
   const [redoStack, setRedoStack] = useState<FileOp[]>([]);
+  const syncStacks = useCallback(() => {
+    setUndoStack(undoStackRef.current);
+    setRedoStack(redoStackRef.current);
+  }, []);
 
   const pushOp = useCallback((op: FileOp) => {
-    setUndoStack((prev) => [...prev.slice(-49), op]);
-    setRedoStack([]); // new action clears redo history
-  }, []);
+    undoStackRef.current = [...undoStackRef.current.slice(-49), op];
+    redoStackRef.current = []; // new action clears redo history
+    syncStacks();
+  }, [syncStacks]);
 
   const undoOp = useCallback((): FileOp | null => {
-    let last: FileOp | null = null;
-    setUndoStack((prev) => {
-      if (prev.length === 0) return prev;
-      last = prev[prev.length - 1];
-      return prev.slice(0, -1);
-    });
-    if (last) setRedoStack((prev) => [...prev.slice(-49), last!]);
+    const stack = undoStackRef.current;
+    if (stack.length === 0) return null;
+    const last = stack[stack.length - 1];
+    undoStackRef.current = stack.slice(0, -1);
+    redoStackRef.current = [...redoStackRef.current.slice(-49), last];
+    syncStacks();
     return last;
-  }, []);
+  }, [syncStacks]);
 
   const redoOp = useCallback((): FileOp | null => {
-    let last: FileOp | null = null;
-    setRedoStack((prev) => {
-      if (prev.length === 0) return prev;
-      last = prev[prev.length - 1];
-      return prev.slice(0, -1);
-    });
-    if (last) setUndoStack((prev) => [...prev.slice(-49), last!]);
+    const stack = redoStackRef.current;
+    if (stack.length === 0) return null;
+    const last = stack[stack.length - 1];
+    redoStackRef.current = stack.slice(0, -1);
+    undoStackRef.current = [...undoStackRef.current.slice(-49), last];
+    syncStacks();
     return last;
-  }, []);
+  }, [syncStacks]);
+
+  const organizeInbox = useOrganizeInbox();
+  const inboxPlan = organizeInbox.current;
+  /** 「AI で整理…」の依頼ダイアログの対象フォルダ（閉じていれば null） */
+  const [organizeRequestFolder, setOrganizeRequestFolder] = useState<string | null>(null);
+  /** ローカル AI が作った整理案（inbox を通さずプレビューに直接渡す）。先頭から 1 件ずつ出す。 */
+  const [localPlans, setLocalPlans] = useState<{ plan: OrganizePlan; note?: string }[]>([]);
+  const localPlan = localPlans[0] ?? null;
+  // プレビューは一度に 1 つ。先に開いた方を出し、もう一方は閉じるまで待たせる。
+  // 依頼ダイアログを開いている間も出さない（届いた案は閉じた後に出す）。
+  const [organizeOwner, setOrganizeOwner] = useState<"inbox" | "local" | null>(null);
+  const nextOrganizeOwner =
+    organizeOwner === "inbox" && inboxPlan ? "inbox"
+    : organizeOwner === "local" && localPlan ? "local"
+    : inboxPlan ? "inbox"
+    : localPlan ? "local"
+    : null;
+  if (nextOrganizeOwner !== organizeOwner) setOrganizeOwner(nextOrganizeOwner);
+  const shownOrganizePreview = organizeRequestFolder === null ? nextOrganizeOwner : null;
+  const organizeBusy = shownOrganizePreview !== null || organizeRequestFolder !== null;
+  const organizeBusyRef = useRef(false);
+  useEffect(() => { organizeBusyRef.current = organizeBusy; }, [organizeBusy]);
+
+  const openOrganizeRequest = useCallback((path: string) => {
+    // プレビューか依頼ダイアログを開いている間は開かない（実行中の案を隠さない）
+    if (organizeBusyRef.current) return;
+    if (canOrganizeLocally(path)) setOrganizeRequestFolder(path);
+    else showToast(t("organizeRequest.notLocalFolder"));
+  }, [t]);
+
+  // ファイル一覧の背景メニュー「AI で整理…」
+  useEffect(() => {
+    const handler = (e: Event) => {
+      const { path } = ((e as CustomEvent).detail ?? {}) as { path?: string };
+      if (path) openOrganizeRequest(path);
+    };
+    window.addEventListener(APP_EVENTS.OPEN_ORGANIZE_REQUEST, handler);
+    return () => window.removeEventListener(APP_EVENTS.OPEN_ORGANIZE_REQUEST, handler);
+  }, [openOrganizeRequest]);
 
   // 元に戻す / やり直しでもパスが動くので、タグ・カラーラベルを追従させる。
   const followPathChange = useFollowPathChange();
@@ -332,57 +386,90 @@ function LayoutRootInner() {
     return () => window.removeEventListener(APP_EVENTS.PATHS_DELETED, handler);
   }, []);
 
-  const performUndo = useCallback(async (op: FileOp) => {
-    try {
-      const { invoke } = await import("@tauri-apps/api/core");
-      if (op.type === "rename") {
-        await invoke("rename_item", { path: op.newPath, newName: op.oldPath.split(/[\\/]/).pop() });
-        followPathChange(op.newPath, op.oldPath);
-      } else if (op.type === "move") {
-        await Promise.all(op.srcPaths.map((src) => {
-          const name = src.split(/[\\/]/).pop()!;
-          const from = `${op.destDir}/${name}`;
-          const to = `${op.originalDir}/${name}`;
-          return invoke("move_item", { src: from, dest: to }).then(() => followPathChange(from, to));
-        }));
-      } else if (op.type === "copy") {
-        await Promise.all(op.srcPaths.map((src) => {
-          const name = src.split(/[\\/]/).pop()!;
-          const copied = `${op.destDir}/${name}`;
-          return invoke("delete_item", { path: copied }).then(() => forgetPathMetadata([copied]));
-        }));
-      }
-      // delete cannot be undone (no trash restore API)
-    } catch (e) {
-      console.error("[undo]", e);
-      reportError(t("layoutRoot.undoFailed", { error: e instanceof Error ? e.message : String(e) }));
-    }
-  }, [reportError, followPathChange, forgetPathMetadata]);
+  // ターミナルのパスリンク → 新しいファイルタブで開く。
+  // 開く先は、フォーカス中のペインがファイルペインならそこ、そうでなければ
+  // ファイルタブを持つ最初のペイン、それも無ければアクティブなペイン。
+  useEffect(() => {
+    const handler = (e: Event) => {
+      const { path, selectPath } = ((e as CustomEvent).detail ?? {}) as {
+        path?: string;
+        selectPath?: string;
+      };
+      if (!path) return;
+      const root = getActiveRoot();
+      if (!root) return;
+      const focused = activePaneIdRef.current ? findPane(root, activePaneIdRef.current) : null;
+      const isFilePane = (p: PaneNode) => p.tabs.some((tb) => tb.paneType === "file");
+      const target =
+        (focused && focused.tabs.find((tb) => tb.id === focused.activeTabId)?.paneType === "file" ? focused : null) ??
+        collectPanes(root).find(isFilePane) ??
+        focused ??
+        findActivePane(root) ??
+        findFirstPane(root);
+      if (!target) return;
+      const tabId = genId();
+      if (selectPath) setPendingReveal(tabId, selectPath);
+      dispatch({
+        type: "ADD_TAB",
+        paneId: target.id,
+        tab: { id: tabId, paneType: "file", title: pathTitle(path), path, history: [], historyIndex: 0 },
+      });
+    };
+    window.addEventListener(APP_EVENTS.OPEN_PATH_IN_NEW_TAB, handler);
+    return () => window.removeEventListener(APP_EVENTS.OPEN_PATH_IN_NEW_TAB, handler);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
-  const performRedo = useCallback(async (op: FileOp) => {
+  // 全ステップが失敗した操作は何も変わっていないので、移動先のスタックから
+  // 取り出して元のスタックへ戻す（やり直せる状態を保つ）。
+  const restoreOp = useCallback((kind: "undo" | "redo", op: FileOp) => {
+    if (kind === "undo") {
+      redoStackRef.current = redoStackRef.current.filter((o) => o !== op);
+      undoStackRef.current = [...undoStackRef.current.slice(-49), op];
+    } else {
+      undoStackRef.current = undoStackRef.current.filter((o) => o !== op);
+      redoStackRef.current = [...redoStackRef.current.slice(-49), op];
+    }
+    syncStacks();
+  }, [syncStacks]);
+
+  const runHistoryOp = useCallback(async (kind: "undo" | "redo", op: FileOp) => {
+    const deps: UndoDeps = {
+      invoke,
+      followPathChange: followPathChangeRef.current,
+      forgetPathMetadata: forgetPathMetadataRef.current,
+      setFileTags,
+      setColorLabel: autoSetColorLabel,
+    };
     try {
-      const { invoke } = await import("@tauri-apps/api/core");
-      if (op.type === "rename") {
-        await invoke("rename_item", { path: op.oldPath, newName: op.newPath.split(/[\\/]/).pop() });
-        followPathChange(op.oldPath, op.newPath);
-      } else if (op.type === "move") {
-        await Promise.all(op.srcPaths.map((src) => {
-          const name = src.split(/[\\/]/).pop()!;
-          const from = `${op.originalDir}/${name}`;
-          const to = `${op.destDir}/${name}`;
-          return invoke("move_item", { src: from, dest: to }).then(() => followPathChange(from, to));
-        }));
-      } else if (op.type === "copy") {
-        await Promise.all(op.srcPaths.map((src) => {
-          const name = src.split(/[\\/]/).pop()!;
-          return invoke("copy_item", { src, dest: `${op.destDir}/${name}` });
+      const result = await (kind === "undo" ? undoFileOp(op, deps) : redoFileOp(op, deps));
+      if (result.ok === 0 && result.failed.length > 0) restoreOp(kind, op);
+      if (result.failed.length > 0) {
+        console.error(`[${kind}]`, result.failed);
+        reportError(t(kind === "undo" ? "layoutRoot.undoPartial" : "layoutRoot.redoPartial", {
+          count: result.failed.length,
+          error: result.failed[0].error,
         }));
       }
     } catch (e) {
-      console.error("[redo]", e);
-      reportError(t("layoutRoot.redoFailed", { error: e instanceof Error ? e.message : String(e) }));
+      restoreOp(kind, op);
+      console.error(`[${kind}]`, e);
+      reportError(t(kind === "undo" ? "layoutRoot.undoFailed" : "layoutRoot.redoFailed", {
+        error: e instanceof Error ? e.message : String(e),
+      }));
     }
-  }, [reportError, followPathChange]);
+  }, [reportError, setFileTags, autoSetColorLabel, restoreOp, t]);
+
+  // スタックからの取り出しは同期だが、実行は連鎖させて直列化する。
+  // Ctrl+Z の連打で複数の操作が同時に走ると、同じパスに対する移動同士が競合するため。
+  const historyChainRef = useRef<Promise<void>>(Promise.resolve());
+  const enqueueHistoryRun = useCallback((kind: "undo" | "redo", op: FileOp) => {
+    historyChainRef.current = historyChainRef.current
+      .then(() => runHistoryOp(kind, op))
+      .catch((e) => console.error(`[${kind}]`, e));
+  }, [runHistoryOp]);
+  const performUndo = useCallback((op: FileOp) => enqueueHistoryRun("undo", op), [enqueueHistoryRun]);
+  const performRedo = useCallback((op: FileOp) => enqueueHistoryRun("redo", op), [enqueueHistoryRun]);
 
   // ─── Operation Queue ────────────────────────────────────────────────────────
   const [queueItems, _setQueueItems] = useState<QueueItem[]>([]);
@@ -653,6 +740,11 @@ function LayoutRootInner() {
     const windows = await getAllWebviewWindows();
     const existing = windows.find((w) => w.label === "settings");
     if (existing) {
+      // 開いている設定ウィンドウでも指定のタブに切り替える
+      if (tab) {
+        const { emitTo } = await import("@tauri-apps/api/event");
+        await emitTo("settings", SETTINGS_OPEN_TAB_EVENT, tab).catch(() => {});
+      }
       await existing.setFocus();
       return;
     }
@@ -1311,6 +1403,7 @@ function LayoutRootInner() {
       // Ctrl+Z → undo last file operation
       if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key === "z") {
         e.preventDefault();
+        if (e.repeat) return; // キーの自動リピートで履歴を連続消費しない
         const op = undoOp();
         if (op) performUndo(op);
         return;
@@ -1319,6 +1412,7 @@ function LayoutRootInner() {
       // Ctrl+Y → redo last undone file operation
       if ((e.ctrlKey || e.metaKey) && e.key === "y") {
         e.preventDefault();
+        if (e.repeat) return; // キーの自動リピートで履歴を連続消費しない
         const op = redoOp();
         if (op) performRedo(op);
         return;
@@ -1374,6 +1468,7 @@ function LayoutRootInner() {
       { id: "left-panel", label: t("commandPalette.toggleLeftPanel"), icon: "view_sidebar", action: () => setShowLeftPanel((v) => !v) },
       { id: "bookmark", label: t("commandPalette.toggleBookmark"),     icon: "star",         action: () => { if (showLeftPanel && leftPanelTab === "bookmark") { setShowLeftPanel(false); } else { setLeftPanelTab("bookmark"); localStorage.setItem("kf-left-panel-tab", "bookmark"); setShowLeftPanel(true); } } },
       { id: "addon",    label: t("commandPalette.openAddonManager"),     icon: "extension",    action: () => openSettingsWindow("addon") },
+      { id: "ai-organize", label: t("commandPalette.aiOrganize"),      icon: "auto_awesome", action: () => openOrganizeRequest(activePath) },
       { id: "tab.new",  label: t("commandPalette.openNewTab"),       icon: "add",          action: () => {
         if (!currentPaneId) return;
         dispatch({ type: "ADD_TAB", paneId: currentPaneId, tab: { id: genId(), paneType: "file", title: "Home", path: "", history: [], historyIndex: 0 } });
@@ -1387,7 +1482,7 @@ function LayoutRootInner() {
         dispatch({ type: "SPLIT_PANE", paneId: currentPaneId, direction: "vertical" });
       }},
     ];
-  }, [activePaneId, layout, dispatch, t]);
+  }, [activePaneId, layout, dispatch, t, activePath, openOrganizeRequest]);
 
   const compareContextValue = useMemo(() => ({
     enabled: showFolderCompare,
@@ -1862,6 +1957,37 @@ function LayoutRootInner() {
         </div>
         <ProgressOverlay />
         <ToastHost />
+        {shownOrganizePreview === "inbox" && inboxPlan && (
+          <OrganizePreviewDialog
+            key={inboxPlan.id}
+            plan={inboxPlan}
+            onLater={organizeInbox.later}
+            onDiscard={(id) => void organizeInbox.discard(id)}
+            onConsume={organizeInbox.consume}
+            onPushUndo={pushOp}
+          />
+        )}
+        {shownOrganizePreview === "local" && localPlan && (
+          <OrganizePreviewDialog
+            key={localPlan.plan.id}
+            plan={localPlan.plan}
+            note={localPlan.note}
+            validateCommand="organize_validate_local"
+            onDiscard={(id) => setLocalPlans((prev) => prev.filter((p) => p.plan.id !== id))}
+            onPushUndo={pushOp}
+          />
+        )}
+        {organizeRequestFolder !== null && (
+          <OrganizeRequestDialog
+            folder={organizeRequestFolder}
+            onClose={() => setOrganizeRequestFolder(null)}
+            onPlan={(plan, note) => {
+              setOrganizeRequestFolder(null);
+              setLocalPlans((prev) => [...prev, { plan, note }]);
+            }}
+            onOpenAiSettings={() => void openSettingsWindow("ai")}
+          />
+        )}
         {showCommandPalette && (
           <CommandPalette commands={paletteCommands} onClose={() => setShowCommandPalette(false)} />
         )}

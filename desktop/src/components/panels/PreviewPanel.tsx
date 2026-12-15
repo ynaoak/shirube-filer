@@ -1,6 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { convertFileSrc } from "@tauri-apps/api/core";
+import { isArchivePath, isArchiveFileName } from "../../lib/archive";
 import { useTranslation } from "react-i18next";
 import { APP_EVENTS } from "../../lib/appEvents";
 import { hlColorsToStyle } from "../../lib/highlightTheme";
@@ -96,11 +97,6 @@ type ArchiveEntry = {
   size: number;
 };
 
-// list_archive が対応するアーカイブ判定（zip / tar.gz / tgz）。
-function isArchiveFile(ext: string, fileName: string): boolean {
-  return ext === "zip" || ext === "tgz" || fileName.toLowerCase().endsWith(".tar.gz");
-}
-
 function formatArchiveSize(size: number): string {
   if (size < 1024) return `${size} B`;
   if (size < 1024 * 1024) return `${(size / 1024).toFixed(1)} KB`;
@@ -175,8 +171,13 @@ export default function PreviewPanel({ filePath, onClose, fill }: Props) {
   const isPdf    = extOverride !== "auto" ? extOverride === "pdf"    : PDF_EXTS.has(ext);
   const isText   = extOverride !== "auto" ? extOverride === "text"   : (TEXT_EXTS.has(ext) || isSpecialText);
   const isNone   = extOverride === "none";
-  // zip/tar.gz/tgz は解凍せず中身を一覧表示（ユーザーが型を上書きしていない場合のみ）
-  const isArchive = extOverride === "auto" && isArchiveFile(ext, fileName);
+  // アーカイブは解凍せず中身を一覧表示（ユーザーが型を上書きしていない場合のみ）
+  const isArchive = extOverride === "auto" && isArchiveFileName(fileName);
+  // アーカイブ内（archive://）のファイル。テキスト・画像・HEX は Rust 側が仮想パスを
+  // 透過的に読めるが、動画・音声・PDF（convertFileSrc の asset プロトコル）と
+  // ネストしたアーカイブ（list_archive は archive:// 非対応）は読めない。
+  const inArchive = !!filePath && isArchivePath(filePath);
+  const needsExtract = inArchive && (isVideo || isAudio || isPdf || isArchive);
   const isMarkdown = ext === "md" && isText;
   // shiki のハイライト対応判定（highlight セグメントを提供するかどうか）
   const shikiLang = shikiLangForExt(ext);
@@ -369,11 +370,13 @@ export default function PreviewPanel({ filePath, onClose, fill }: Props) {
     }
 
     if (isVideo || isAudio || isPdf) {
-      setMediaSrc(convertFileSrc(filePath));
+      // アーカイブ内は asset プロトコルで読めないので mediaSrc を設定しない
+      // （下の「プレビューなし」枠で取り出しを案内する）。
+      if (!inArchive) setMediaSrc(convertFileSrc(filePath));
       return;
     }
 
-    if (isArchive) {
+    if (isArchive && !inArchive) {
       setLoading(true);
       invoke<ArchiveEntry[]>("list_archive", { path: filePath })
         .then((es) => { if (!cancelled) setArchiveEntries(es); })
@@ -501,7 +504,8 @@ export default function PreviewPanel({ filePath, onClose, fill }: Props) {
             <Icon name="info" size={14} />
           </button>
         )}
-        {content !== null && isText && !showHex && (
+        {/* アーカイブ内は読み取り専用なので編集（write_text_file）させない */}
+        {content !== null && isText && !showHex && !inArchive && (
           <>
             <button
               onClick={() => {
@@ -529,7 +533,7 @@ export default function PreviewPanel({ filePath, onClose, fill }: Props) {
             )}
           </>
         )}
-        {content !== null && isText && !showHex && !isEditing && (
+        {content !== null && isText && !showHex && !isEditing && !inArchive && (
           <button
             onClick={() => setShowBlame((v) => !v)}
             className={`flex items-center ${showBlame ? "opacity-100" : "opacity-50 hover:opacity-100"}`}
@@ -866,7 +870,7 @@ export default function PreviewPanel({ filePath, onClose, fill }: Props) {
           </div>
         )}
 
-        {/* アーカイブ（zip / tar.gz / tgz）の中身を解凍せず一覧表示 */}
+        {/* アーカイブの中身を解凍せず一覧表示 */}
         {filePath && isArchive && archiveEntries && !loading && !error && (
           <div className="flex flex-col">
             <div
@@ -901,13 +905,13 @@ export default function PreviewPanel({ filePath, onClose, fill }: Props) {
           </div>
         )}
 
-        {filePath && !isArchive && content === null && (isNone || (!isImage && !isVideo && !isAudio && !isPdf && !isText)) && !showHex && !loading && !error && (
+        {filePath && (needsExtract || (!isArchive && content === null && (isNone || (!isImage && !isVideo && !isAudio && !isPdf && !isText)))) && !showHex && !loading && !error && (
           <div
             className="flex flex-col items-center justify-center h-full gap-2"
             style={{ color: "var(--kf-text-muted)" }}
           >
             <Icon name="description" size={32} />
-            <span>{t("previewPanel.notSupported")}</span>
+            <span>{needsExtract ? t("preview.extractToOpen") : t("previewPanel.notSupported")}</span>
             <span style={{ fontSize: "10px" }}>{ext ? `.${ext}` : fileName}</span>
           </div>
         )}

@@ -534,6 +534,8 @@ mod win {
                         size: c.size,
                         modified: None,
                         extension: ext,
+                        created: None,
+                        permissions: None,
                     }
                 })
                 .collect();

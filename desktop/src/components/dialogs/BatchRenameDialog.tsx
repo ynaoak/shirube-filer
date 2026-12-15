@@ -5,11 +5,13 @@ import { FileEntry } from "../../types/fs";
 import { useModal } from "../../hooks/useModal";
 import { useFollowPathChange } from "../../hooks/useFollowPathChange";
 import Icon from "../common/Icon";
+import type { FileOp } from "../../store/undoStore";
 
 type Props = {
   entries: FileEntry[];
   onClose: () => void;
   onDone: () => void;
+  onPushUndo: (op: FileOp) => void;
 };
 
 type Mode = "replace" | "regex" | "serial";
@@ -62,7 +64,7 @@ function buildNewNames(entries: FileEntry[], mode: Mode, opts: {
   return names;
 }
 
-export default function BatchRenameDialog({ entries, onClose, onDone }: Props) {
+export default function BatchRenameDialog({ entries, onClose, onDone, onPushUndo }: Props) {
   // リネームにタグ・カラーラベルを追従させる
   const followPathChange = useFollowPathChange();
   const { t } = useTranslation();
@@ -102,6 +104,7 @@ export default function BatchRenameDialog({ entries, onClose, onDone }: Props) {
     setProgress(0);
     setErrors([]);
     const errs: { name: string; err: string }[] = [];
+    const steps: { kind: "move"; from: string; to: string }[] = [];
     for (let i = 0; i < validItems.length; i++) {
       const item = validItems[i];
       try {
@@ -110,11 +113,16 @@ export default function BatchRenameDialog({ entries, onClose, onDone }: Props) {
         const oldPath = item.entry.path;
         const dir = oldPath.replace(/[\\/][^\\/]+$/, "");
         const sep = oldPath.includes("\\") ? "\\" : "/";
-        followPathChange(oldPath, `${dir}${sep}${item.newName}`);
+        const newPath = `${dir}${sep}${item.newName}`;
+        followPathChange(oldPath, newPath);
+        steps.push({ kind: "move", from: oldPath, to: newPath });
       } catch (e) {
         errs.push({ name: item.entry.name, err: String(e) });
       }
       setProgress(i + 1);
+    }
+    if (steps.length > 0) {
+      onPushUndo({ type: "batch", label: t("undo.labelBatchRename", { count: steps.length }), steps });
     }
     setErrors(errs);
     setRunning(false);

@@ -14,7 +14,7 @@ type VolumeInfo = {
   label: string;
   totalBytes: number;
   freeBytes: number;
-  kind: "fixed" | "removable" | "unknown";
+  kind: "fixed" | "removable" | "unknown" | "wsl";
 };
 
 function formatBytes(b: number): string {
@@ -172,6 +172,7 @@ export default function DrivePanel({ onNavigate, onClose, controlled = false }: 
           const isAlmostFull = usedPct >= 90;
           const barColor = isAlmostFull ? "var(--kf-error)" : "var(--kf-accent)";
           const driveIcon =
+            vol.kind === "wsl" ? "terminal" :
             vol.kind === "removable" ? "usb" :
             vol.totalBytes === 0 ? "optical_disc" :
             "hard_drive";
@@ -192,7 +193,7 @@ export default function DrivePanel({ onNavigate, onClose, controlled = false }: 
               {/* ドライブ名・パス */}
               {(() => {
                 const driveLetter = vol.path.replace(/[\\/]$/, ""); // "C:" など
-                const label = vol.label ? `${driveLetter}  ${vol.label}` : driveLetter;
+                const label = vol.kind === "wsl" ? vol.label : vol.label ? `${driveLetter}  ${vol.label}` : driveLetter;
                 return (
                   <div className="flex items-center gap-2">
                     <Icon name={driveIcon} size={18} style={{ color: "var(--kf-accent)", flexShrink: 0 }} />
@@ -201,12 +202,12 @@ export default function DrivePanel({ onNavigate, onClose, controlled = false }: 
                         {label}
                       </div>
                     </div>
-                    {vol.kind === "removable" && (
+                    {(vol.kind === "removable" || vol.kind === "wsl") && (
                       <span
                         className="px-1 rounded shrink-0"
                         style={{ fontSize: 9, backgroundColor: "var(--kf-bg-tertiary)", color: "var(--kf-text-muted)" }}
                       >
-                        {t("drivePanel.removable")}
+                        {vol.kind === "wsl" ? "WSL" : t("drivePanel.removable")}
                       </span>
                     )}
                   </div>

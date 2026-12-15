@@ -1,6 +1,6 @@
 [package]
 name = "shirube-filer"
-version = "1.0.0"
+version = "2.0.0"
 description = "A cross-platform file manager"
 authors = []
 edition = "2021"
@@ -19,15 +19,18 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 
 [features]
 default = []
-# Mac App Store build: enables Security-Scoped Bookmarks, disables PTY (sandbox restriction)
+# Mac App Store build: enables Security-Scoped Bookmarks. App Sandbox blocks
+# PTY, child processes and listening sockets, so those are compiled out.
 mas = ["dep:objc"]
-# Microsoft Store build: disables PTY and user-defined shell commands (Store policy)
+# Microsoft Store build: full-trust MSIX, so no OS-level restrictions apply.
+# Only the in-app updater is disabled (the Store delivers updates).
 msstore = []
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+pdf-extract = "0.12"
 tauri = { version = "2", features = ["protocol-asset"] }
 tauri-plugin-opener = "2"
 serde = { version = "1", features = ["derive"] }
@@ -62,11 +65,17 @@ russh = "0.46"
 russh-sftp = "2"
 russh-keys = "0.46"
 async-trait = "0.1"
-tokio = { version = "1", features = ["io-util", "net", "time", "sync"] }
+tokio = { version = "1", features = ["io-util", "net", "time", "sync", "rt-multi-thread", "io-std"] }
 aws-sdk-s3 = "1"
 aws-config = { version = "1", features = ["behavior-version-latest"] }
-sysinfo = { version = "0.31", default-features = false, features = ["disk"] }
+sysinfo = { version = "0.31", default-features = false, features = ["disk", "system"] }
 kamadak-exif = "0.6"
+# ── 画像サムネイル（thumbnail_commands.rs）──
+# default-features を切って必要なデコーダだけ有効にする（rayon や exr / qoi 等の不要な形式を引かない）。
+# 対象形式: jpeg / png / gif / webp / bmp / tiff / ico。エンコード（キャッシュ出力）は jpeg と png で、
+# それぞれ同じ feature で有効になる。いずれも pure Rust（zune-jpeg / png / gif / image-webp / tiff）。
+# avif / avif-native（ravif・dav1d = C/アセンブリ依存）は可搬性を壊すため有効にしないこと。
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp", "bmp", "tiff", "ico"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream"] }
 httpdate = "1"
 getrandom = "0.2"
@@ -81,6 +90,47 @@ tauri-plugin-drag = "2.1.1"
 # process はインストール後の relaunch() 用。
 tauri-plugin-updater = "2"
 tauri-plugin-process = "2"
+# ── アーカイブ仮想フォルダ（archive_commands.rs の archive:// 閲覧）──
+# CI の Windows / macOS ランナーにシステムの libbz2 / liblzma を入れられないため、
+# いずれもシステムライブラリに依存しない構成にしている。
+# bzip2 0.6 はデフォルトで pure-Rust の libbz2-rs-sys バックエンド（0.5 系のデフォルトは C の bzip2-sys）。
+bzip2 = "0.6"
+# xz: zip 2 が既に xz2 → lzma-sys（links = "lzma"）を引いているため、同じく links = "lzma" の
+# liblzma-sys（liblzma クレート）は同居できない。xz2 を直接使い、static で同梱の xz ソースから
+# ビルドさせる（feature 統合により zip 側の lzma-sys も pkg-config のシステム liblzma を拾わなくなる）。
+xz2 = { version = "0.1", features = ["static"] }
+# 7z: pure Rust。元の sevenz-rust は開発終了（リポジトリ消滅）で、後継フォークの sevenz-rust2 を使う。
+# 展開のみなので compress / aes256（暗号化 7z は未対応）/ ppmd は外し、bzip2 は上の bzip2 0.6 を共用する。
+sevenz-rust2 = { version = "0.23", default-features = false, features = ["bzip2"] }
+# ── AI 整理（organize/rules.rs）：振り分け規則の正規表現とテンプレートのローカル時刻変換 ──
+regex = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+# ── AI 整理の MCP サーバー（organize/mcp_server.rs、`--mcp` で起動）：stdio の MCP サーバー ──
+# 道具は手で登録するので macros は不要。transport-io が stdin/stdout トランスポート。
+rmcp = { version = "3.11", default-features = false, features = ["server", "transport-io"] }
+# ── AI 整理の組み込みローカル LLM（local_llm/engine.rs）：llama.cpp をプロセス内で動かす ──
+# 同梱の llama.cpp ソースを cmake でビルドする（初回は数分かかる）。
+# default-features を切って OpenMP を外す（macOS で libomp に依存しないため）。
+# common: llama.cpp の C++ 例外（文法サンプラーの accept 等）を FFI 境界で捕まえる
+# llama_rs_* ラッパーを有効にする。無効だと例外が FFI を越えてプロセスが abort しうる。
+# チャットテンプレート適用（llama_chat_apply_template）自体は common なしでも使える。
+# 注意: llama-cpp-2 は下の [target.'cfg(target_os = "macos")'.dependencies] にもあり、
+# llama-cpp-sys-2 と合わせて 3 か所のバージョンを必ず一緒に上げること。engine.rs の中断コールバックが
+# LlamaContextParams の内部配置に依存するため `=` で固定している（上げるときは engine.rs の const 確認も見る）。
+llama-cpp-2 = { version = "=0.1.161", default-features = false, features = ["common"] }
+# llama.cpp のログコールバック（llama_log_set）をバックエンド初期化より前に登録するためだけに直接使う。
+# llama-cpp-2 が依存するものと同じバージョンに解決される（上の注意を参照）。
+llama-cpp-sys-2 = "=0.1.161"
+# GGUF 内蔵のチャットテンプレート（Jinja）を描画する。llama.cpp 内蔵の簡易判定
+# （llama_chat_apply_template）が知らない形式（Gemma 4 等）にも対応するため。
+# json: tojson フィルタ、loop_controls: break/continue、serde: 会話の受け渡し。
+minijinja = { version = "3", features = ["json", "loop_controls", "serde"] }
+# pycompat: HF のテンプレートが使う Python 風メソッド（.strip() / .startswith() / .get() / .items() 等）。
+minijinja-contrib = { version = "3", features = ["pycompat"] }
+
+[dev-dependencies]
+# テストで 7z を生成するためだけに compress を有効にする（resolver 2 なので本体のビルドには波及しない）。
+sevenz-rust2 = { version = "0.23", default-features = false, features = ["compress"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # /proc/self/mountinfo を poll() でイベント待機し、ドライブ抜き差しを検出する。
@@ -93,6 +143,10 @@ libc = "0.2"
 # （バイナリ plist の文字列配列）から復元する。
 xattr = "1"
 plist = "1"
+# 組み込みローカル LLM の GPU 推論（Apple Silicon / Intel Mac の Metal）。上の [dependencies] の
+# llama-cpp-2 と feature が統合される（Apple Silicon では crate 側でも既定で有効になる）。
+# バージョンは [dependencies] の llama-cpp-2 / llama-cpp-sys-2 と必ず揃えること。
+llama-cpp-2 = { version = "=0.1.161", default-features = false, features = ["common", "metal"] }
 
 [target.'cfg(windows)'.dependencies]
 # OS クリップボードのファイルリスト連携（CF_HDROP + Preferred DropEffect）。
@@ -103,10 +157,12 @@ windows = { version = "0.61", features = [
     "Win32_Devices_PortableDevices",
     "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
+    "Win32_Security",
     "Win32_Storage_FileSystem",
     "Win32_System_Com",
     "Win32_System_Com_StructuredStorage",
     "Win32_System_Registry",
+    "Win32_System_Threading",
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }

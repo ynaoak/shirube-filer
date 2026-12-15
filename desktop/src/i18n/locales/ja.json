@@ -66,6 +66,7 @@
   },
   "tabBar": {
     "openInTerminal": "ターミナルで開く",
+    "openInExternalTerminal": "外部ターミナルで開く",
     "splitHorizontal": "左右に分割",
     "splitVertical": "上下に分割",
     "closePane": "ペインを閉じる",
@@ -140,6 +141,10 @@
     "colDate": "更新日",
     "colExt": "拡張子",
     "colType": "種類",
+    "colCreated": "作成日時",
+    "colPermissions": "権限",
+    "colGit": "Git",
+    "colTags": "タグ",
     "resizeCol": "ドラッグで幅調整",
     "switchAbsDate": "絶対日時表示に切替",
     "switchRelDate": "相対日時表示に切替",
@@ -163,10 +168,18 @@
     "batchRename": "バッチリネーム",
     "deleteToTrash": "削除（ゴミ箱）",
     "compress": "圧縮...",
+    "extractFromArchive": "取り出し…",
+    "extractDone": "{{count}} 件を取り出しました",
+    "extractFailed": "取り出しに失敗しました: {{error}}",
+    "archiveReadOnly": "アーカイブ内は読み取り専用です（取り出してから操作してください）",
     "showDiff": "差分を表示",
     "copyPath": "パスをコピー",
+    "openCurrentInFileManager": "エクスプローラーで開く",
+    "openCurrentInFinder": "Finder で開く",
+    "openCurrentInFileManagerLinux": "ファイルマネージャーで開く",
     "copyFilename": "ファイル名をコピー",
     "openInExplorer": "エクスプローラーで開く",
+    "openInExternalTerminal": "外部ターミナルで開く",
     "addToFavorites": "お気に入りにする",
     "osContextMenu": "OS コンテキストメニュー",
     "createSymlink": "シンボリックリンクを作成",
@@ -218,7 +231,8 @@
     "sortBy": "並び替え",
     "viewDetails": "詳細表示",
     "viewCompact": "一覧表示",
-    "showInPreview": "プレビューで表示する"
+    "showInPreview": "プレビューで表示する",
+    "aiOrganize": "AI で整理…"
   },
   "colorLabels": {
     "red": "赤",
@@ -238,6 +252,27 @@
     "tabPreview": "プレビュー",
     "tabAddon": "アドオン",
     "tabData": "インポート・エクスポート",
+    "tabAi": "AI",
+    "aiMcpEnable": "ChatGPT / Claude から操作（MCP）",
+    "aiMcpEnableDesc": "オンにすると、ChatGPT や Claude のデスクトップアプリから、許可したフォルダの整理を依頼できます。",
+    "aiEnableConfirm": "許可フォルダについて、次の情報が接続した AI サービスに送られます。\n・ファイル名、サイズ、日付、フォルダ構成\n・タグとカラーラベル\n・ゴミ箱の項目（元の場所）\n・重複ファイルのまとまり\n・写真の撮影日時とカメラ情報（EXIF）\n撮影場所（GPS）とファイルの中身は、「ファイルの中身を AI に渡す」をオンにしたときだけ送られます。有効にしますか？",
+    "aiAllowContent": "ファイルの中身を AI に渡す（grep・テキスト/PDF の読み取り）",
+    "aiAllowContentDesc": "許可フォルダ内のファイルの中身を AI が検索・読み取れるようにし、写真の撮影場所（GPS）・撮影者・著作権表記の EXIF 情報も見えるようにします。MCP がオンのときだけ変更できます。",
+    "aiContentConfirm": "許可フォルダ内のファイルの中身（テキスト・PDF）と、写真の撮影場所（GPS）・撮影者・著作権表記が、接続した AI サービスに送られます。隠しファイル・システムファイル・ダウンロード途中のファイルの中身は送られません。有効にしますか？",
+    "aiReconnectNote": "変更後は AI アプリ側で MCP を再接続すると、道具の一覧が更新されます。",
+    "aiAllowedFolders": "許可フォルダ",
+    "aiAllowedFoldersDesc": "AI が参照・整理できるのは、ここに追加したフォルダの中だけです。",
+    "aiNoAllowedFolders": "許可フォルダがありません",
+    "aiAddFolder": "フォルダを追加",
+    "aiAddDownloads": "ダウンロードフォルダを追加",
+    "aiRemoveFolder": "削除",
+    "aiConnect": "接続設定",
+    "aiCopyConfig": "接続設定をコピー",
+    "aiCopied": "コピーしました",
+    "aiHintClaudeDesktop": "Claude Desktop: 設定 → 開発者 → 設定を編集 で開く claude_desktop_config.json に貼り付けます。",
+    "aiHintClaudeCode": "Claude Code: プロジェクトの .mcp.json に貼り付けます。",
+    "aiHintChatGpt": "ChatGPT デスクトップ: 設定のコネクタ（MCP）に、コピーした設定内容を追加します。",
+    "aiHintBrowser": "ブラウザ版 ChatGPT には対応していません。",
     "exportSuccess": "エクスポート: {{path}}",
     "exportError": "エラー: {{error}}",
     "importSuccess": "設定をインポートしました",
@@ -277,6 +312,13 @@
     "terminalShellPlaceholder": "例: C:\\Program Files\\Git\\bin\\bash.exe",
     "terminalShellHint": "次回ターミナルを開いたときから反映されます",
     "terminalShellDetecting": "検出中...",
+    "externalTerminalLabel": "外部ターミナル",
+    "externalTerminalDetected": "インストール済みターミナル",
+    "externalTerminalDefault": "システムの既定のターミナル",
+    "externalTerminalCustom": "カスタムパス",
+    "externalTerminalCustomPath": "カスタムパスを直接入力",
+    "externalTerminalPlaceholder": "例: C:\\Users\\you\\AppData\\Local\\Microsoft\\WindowsApps\\wt.exe",
+    "externalTerminalHint": "「外部ターミナルで開く」で使います。未設定の場合は OS の既定のターミナル（Windows では「既定のターミナル アプリケーション」の設定）で新しいウィンドウを開きます",
     "selectFile": "ファイルを選択",
     "browse": "参照",
     "sectionSettingsFile": "設定ファイル",
@@ -327,6 +369,9 @@
     "dataJsonParseError": "JSON の解析に失敗しました",
     "dataFileReadError": "ファイルの読み込みに失敗しました",
     "dataImportApply": "インポートして再起動",
+    "thumbnailCacheLabel": "サムネイルキャッシュ",
+    "thumbnailCacheClear": "削除",
+    "thumbnailCacheCleared": "サムネイルキャッシュを削除しました",
     "dataClearTitle": "すべてのデータを削除",
     "dataClearDesc": "設定・レイアウト・タグ・ブックマーク等に加え、OS の資格情報ストアに保存したクラウド連携の認証情報も削除します。アンインストール前に痕跡を残さず初期化したい場合に使用します。この操作は元に戻せません。",
     "dataClearButton": "すべてのデータを削除",
@@ -348,6 +393,7 @@
     "previewTypeAudio": "音声",
     "previewTypeNone": "非表示",
     "filterExecutable": "実行ファイル",
+    "filterApplication": "アプリケーション",
     "filterAllFiles": "すべてのファイル",
     "exportSectionCloudSync": "クラウド接続（シークレットを除く）",
     "previewThemeTitle": "プレビューの配色",
@@ -397,7 +443,33 @@
     "sectionAbout": "アプリ情報",
     "aboutVersion": "バージョン {{version}}",
     "aboutWebsite": "Web サイト",
-    "aboutLicenses": "ライセンス"
+    "aboutLicenses": "ライセンス",
+    "llmTitle": "ローカル AI モデル",
+    "llmDesc": "この PC の中だけで動く AI モデルです。ダウンロードすると、ネット接続や外部サービスなしでフォルダ整理を実行できます（容量が大きいので Wi-Fi 環境を推奨）。",
+    "llmSystemRam": "この PC のメモリ: {{gb}} GB",
+    "llmSystemDisk": "空きディスク: {{gb}} GB",
+    "llmLowRamGuidance": "メモリが 16GB 未満の PC では、ローカルモデルは動作が遅くなったり動かなかったりします。ChatGPT / Claude を MCP 経由で使う方法がおすすめです。",
+    "llmGoToMcp": "MCP の設定へ",
+    "llmRecommended": "おすすめ",
+    "llmStateActive": "使用中",
+    "llmStateInstalled": "取得済み",
+    "llmStatePartial": "途中",
+    "llmStateNone": "未取得",
+    "llmMeta": "サイズ {{size}} GB ・ 必要メモリ {{ram}} GB 以上 ・ ライセンス {{license}}",
+    "llmRamShort": "この PC のメモリでは動作が厳しい可能性があります（{{ram}} GB 以上推奨）",
+    "llmRamDownloadConfirm": "この PC のメモリでは {{name}}（{{ram}} GB 以上推奨）の動作が厳しい可能性があります。それでもダウンロードしますか？",
+    "llmProgress": "{{done}} / {{total}} GB（{{percent}}%）",
+    "llmPreparing": "準備中…",
+    "llmVerifying": "検証中…",
+    "llmPartial": "途中まで取得済み: {{done}} / {{total}} GB",
+    "llmDownload": "ダウンロード",
+    "llmResume": "再開",
+    "llmCancel": "キャンセル",
+    "llmDelete": "削除",
+    "llmDeleteConfirm": "{{name}} を削除しますか？ 再度使うにはダウンロードし直す必要があります。",
+    "llmUse": "{{name}} を使用する",
+    "llmUseDisabled": "ダウンロード完了後に選べます",
+    "llmDownloadFailed": "ダウンロードに失敗しました"
   },
   "keybindings": {
     "selectPrev": "上のアイテムを選択",
@@ -447,7 +519,9 @@
     "apply": "適用",
     "deleteGroup": "グループを削除",
     "undoFailed": "Undo 失敗: {{error}}",
-    "redoFailed": "Redo 失敗: {{error}}"
+    "redoFailed": "Redo 失敗: {{error}}",
+    "undoPartial": "{{count}} 件を元に戻せませんでした: {{error}}",
+    "redoPartial": "{{count}} 件をやり直せませんでした: {{error}}"
   },
   "imageViewer": {
     "title": "画像ビューア",
@@ -587,6 +661,7 @@
     "failedLoadImage": "画像を読み込めませんでした",
     "failedLoadFile": "ファイルを読み込めませんでした",
     "failedLoadArchive": "アーカイブの読み込みに失敗しました",
+    "extractToOpen": "アーカイブ内のファイルです。取り出してから開いてください",
     "failedPlayVideo": "動画を再生できませんでした",
     "failedPlayAudio": "音声を再生できませんでした",
     "toSourceView": "ソース表示へ",
@@ -776,7 +851,8 @@
   "progressOverlay": {
     "copying": "コピー中",
     "moving": "移動中",
-    "compressing": "圧縮中"
+    "compressing": "圧縮中",
+    "extracting": "取り出し中"
   },
   "diffViewer": {
     "staged": "ステージ済み",
@@ -873,7 +949,8 @@
     "noMatch": "一致するコマンドが見つかりません",
     "hintMove": "移動",
     "hintExecute": "実行",
-    "hintClose": "閉じる"
+    "hintClose": "閉じる",
+    "aiOrganize": "AI で整理…（現在のフォルダ）"
   },
   "taskPanel": {
     "serverStartAction": "開始",
@@ -981,7 +1058,10 @@
     "notFound": "アドオンが見つかりません"
   },
   "terminal": {
-    "failedStart": "Failed to start terminal: {{error}}"
+    "failedStart": "Failed to start terminal: {{error}}",
+    "openInNewTab": "新しいタブで開く",
+    "openInNewWindow": "新しいウィンドウで開く",
+    "openInExplorer": "エクスプローラーで開く"
   },
   "indexSearch": {
     "placeholder": "ファイル名で瞬時検索（スペース区切りでAND）",
@@ -995,7 +1075,11 @@
     "emptyHint": "「作成」を押してインデックスを構築すると、ファイル名で瞬時に検索できます。",
     "enterKeyword": "キーワードを入力",
     "noMatch": "一致なし",
-    "tooMany": "結果が多すぎます。キーワードを絞ってください（上位 {{max}} 件表示）。"
+    "tooMany": "結果が多すぎます。キーワードを絞ってください（上位 {{max}} 件表示）。",
+    "restoredFromCache": "前回のインデックスを復元",
+    "watching": "監視中",
+    "staleHint": "変更が多いため再構築を推奨",
+    "lastUpdated": "最終更新 {{time}}"
   },
   "tagPanel": {
     "title": "タグ",
@@ -1230,5 +1314,103 @@
     "noTags": "タグがまだありません。上の欄から追加できます。",
     "partial": "一部",
     "multipleTargets": "{{count}} 件を選択中"
+  },
+  "undo": {
+    "labelMove": "{{count}} 件を移動",
+    "labelBatchRename": "{{count}} 件を一括リネーム"
+  },
+  "organize": {
+    "title": "整理案のプレビュー",
+    "fromClient": "{{client}} から",
+    "fromLocal": "ローカルAI（{{model}}）から",
+    "createdAt": "作成: {{time}}",
+    "root": "対象フォルダ: {{path}}",
+    "warnStale": "フォルダの内容が案の作成後に変わっています。内容を確認してください。",
+    "warnOld": "この案は作成から時間が経っています。内容を確認してください。",
+    "validating": "検証中…",
+    "validateFailed": "整理案を検証できませんでした: {{error}}",
+    "toggleFolder": "このフォルダの項目をまとめて選択/除外",
+    "rootFolder": "（対象フォルダ直下）",
+    "fileCount": "{{count}} 件",
+    "rejectedHeader": "実行できない項目（{{count}} 件）",
+    "selectedCount": "{{count}} 件を整理",
+    "run": "実行",
+    "running": "実行中…",
+    "discard": "破棄",
+    "later": "あとで（閉じる）",
+    "undoLabel": "AI による整理",
+    "done": "{{count}} 件を整理しました（Ctrl+Z で戻せます）",
+    "failed": "{{count}} 件が失敗しました: {{error}}",
+    "reject": {
+      "invalidName": "使えない名前",
+      "reservedName": "予約された名前",
+      "outsideRoot": "対象フォルダの外",
+      "tooDeep": "階層が深すぎます",
+      "extensionChanged": "拡張子が変わる",
+      "sourceMissing": "元のファイルがありません",
+      "sourceNotFile": "ファイルではありません",
+      "duplicateSource": "同じファイルが重複",
+      "wouldOverwrite": "既存のファイルを上書きしてしまう",
+      "conflictsWithMove": "移動する項目と競合",
+      "invalidColor": "使えない色",
+      "unsupportedArchive": "非対応のアーカイブ形式",
+      "tooManyFiles": "ファイルが多すぎて安全に圧縮できません"
+    },
+    "labelClear": "ラベルを外す",
+    "compressSources": "{{count}} 件",
+    "trashBlocked": "この項目を使う操作を除外したため実行しません",
+    "trashMacNote": "元の場所が記録されていない項目は Ctrl+Z で戻せないことがあります（ゴミ箱から手動で戻せます）",
+    "section": {
+      "copy": "コピー（{{count}} 件）",
+      "tag": "タグ（{{count}} 件）",
+      "label": "色ラベル（{{count}} 件）",
+      "compress": "圧縮（{{count}} 件）",
+      "extract": "展開（{{count}} 件）",
+      "trash": "ゴミ箱へ移動（{{count}} 件）"
+    }
+  },
+  "organizeRequest": {
+    "title": "AI で整理",
+    "requestLabel": "どのように整理しますか？",
+    "defaultRequest": "種類ごとに分かりやすく整理して",
+    "history": "最近の依頼",
+    "run": "整理案を作る",
+    "cancel": "中止",
+    "running": "整理案を作っています…",
+    "stopping": "停止中…",
+    "lowRamConfirm": "この PC のメモリでは {{name}}（{{ram}} GB 以上推奨）の動作が厳しい可能性があります。とても遅くなったり、途中で止まったりすることがあります。このまま実行しますか？",
+    "progressHeader": "進捗",
+    "starting": "準備しています…",
+    "localNote": "ローカル AI が案を作ります。実行前にプレビューで確認できます。",
+    "emptyPlan": "整理案を作れませんでした（変更する項目がありません）。依頼文を変えて試してください。",
+    "noModel": "使うモデルが設定されていません。「設定 > AI」でモデルをダウンロードして選んでください。",
+    "openAiSettings": "設定の AI タブを開く",
+    "notLocalFolder": "このフォルダは AI で整理できません（ローカルのフォルダを開いてください）",
+    "progress": {
+      "loading": "モデルを読み込み中: {{model}}（時間がかかることがあります）",
+      "step": "{{n}}. {{tool}}: {{summary}}",
+      "retry": "{{n}}. やり直し: {{error}}",
+      "done": "整理案をまとめています…"
+    },
+    "partial": {
+      "maxSteps": "途中までの整理案です（手順の上限に達しました）。",
+      "timeout": "途中までの整理案です（時間切れになりました）。",
+      "repeatedError": "途中までの整理案です（AI が同じ間違いを繰り返したため打ち切りました）。",
+      "contextFull": "途中までの整理案です（AI が扱える量を超えました）。",
+      "other": "途中までの整理案です。"
+    },
+    "rootMismatch": "整理案の対象フォルダが依頼したフォルダと違うため開けません: {{root}}"
+  },
+  "llm": {
+    "error": {
+      "noModel": "使うモデルが設定されていません。",
+      "busy": "別の整理を実行中です。終わってからもう一度試してください。",
+      "inUse": "AI で整理を実行中のため、今は削除できません。終わってからもう一度試してください。",
+      "invalidFolder": "このフォルダは整理できません（ローカルの存在するフォルダではありません）。",
+      "cancelled": "中止しました。",
+      "loadFailed": "モデルを読み込めませんでした: {{detail}}",
+      "cpuUnsupported": "このパソコンの CPU ではローカル AI を使えません（{{detail}} 命令が必要です。2013 年頃以降の CPU が対象です）。外部の AI（MCP）での整理はお使いいただけます。",
+      "internal": "整理案を作れませんでした: {{detail}}"
+    }
   }
 }

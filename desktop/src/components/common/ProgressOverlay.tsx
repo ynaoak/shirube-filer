@@ -14,7 +14,7 @@ type ProgressPayload = {
   bytesTotal: number;
 };
 
-type OperationKind = "copy" | "move" | "compress";
+type OperationKind = "copy" | "move" | "compress" | "extract";
 
 type OperationState = {
   kind: OperationKind;
@@ -88,11 +88,14 @@ export default function ProgressOverlay() {
     // コピーと同じだが「移動中」と出したいので別イベントで受ける。
     const u2 = listen<ProgressPayload>("move-progress", handleProgress("move"));
     const u3 = listen<ProgressPayload>("compress-progress", handleProgress("compress"));
+    // アーカイブ仮想フォルダからの取り出し。ペイロードは compress と同じ形。
+    const u4 = listen<ProgressPayload>("extract-progress", handleProgress("extract"));
 
     return () => {
       u1.then((fn) => fn());
       u2.then((fn) => fn());
       u3.then((fn) => fn());
+      u4.then((fn) => fn());
     };
   }, []);
 
@@ -108,10 +111,18 @@ export default function ProgressOverlay() {
       ? "progressOverlay.copying"
       : op.kind === "move"
         ? "progressOverlay.moving"
-        : "progressOverlay.compressing"
+        : op.kind === "extract"
+          ? "progressOverlay.extracting"
+          : "progressOverlay.compressing"
   );
   const iconName =
-    op.kind === "copy" ? "content_copy" : op.kind === "move" ? "drive_file_move" : "folder_zip";
+    op.kind === "copy"
+      ? "content_copy"
+      : op.kind === "move"
+        ? "drive_file_move"
+        : op.kind === "extract"
+          ? "unarchive"
+          : "folder_zip";
   const speed = speedRef.current;
   const remaining = speed > 0 && op.bytesTotal > op.bytesDone
     ? (op.bytesTotal - op.bytesDone) / speed

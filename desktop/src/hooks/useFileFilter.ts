@@ -27,7 +27,97 @@ type UseFileFilterArgs = {
   entries: FileEntry[];
   currentPath: string;
   tabId: string;
+  /** Git 列での並び替え用: パス → 状態コード（無ければ undefined） */
+  gitStatusOf?: (path: string) => string | undefined;
+  /** タグ列での並び替え用: パス → タグの結合文字列（無ければ ""） */
+  tagsOf?: (path: string) => string;
 };
+
+export type SortEntriesOptions = {
+  sortKey: SortKey;
+  sortDir: SortDir;
+  /** ピン留めされたパス（常に先頭） */
+  pinnedPaths?: ReadonlySet<string>;
+  gitStatusOf?: (path: string) => string | undefined;
+  tagsOf?: (path: string) => string;
+};
+
+const byName = (a: FileEntry, b: FileEntry) =>
+  a.name.toLowerCase().localeCompare(b.name.toLowerCase());
+
+/**
+ * 一覧の並び替え。ピン留め → フォルダ優先（種類・拡張子ソート以外）→ 各キーの比較。
+ * 権限・Git・タグで値が無いもの（null / 状態なし / 空）は、昇順・降順にかかわらず末尾に置く。
+ */
+export function sortEntries(list: readonly FileEntry[], opts: SortEntriesOptions): FileEntry[] {
+  const { sortKey, sortDir, pinnedPaths, gitStatusOf, tagsOf } = opts;
+  const dir = sortDir === "asc" ? 1 : -1;
+  // タグの結合文字列はソート中に何度も引くため、1 回だけ求めておく。
+  const tagCache = sortKey === "tags" && tagsOf ? new Map<string, string>() : null;
+  const tagText = (e: FileEntry) => {
+    if (!tagCache || !tagsOf) return "";
+    let v = tagCache.get(e.path);
+    if (v === undefined) { v = tagsOf(e.path); tagCache.set(e.path, v); }
+    return v;
+  };
+
+  return [...list].sort((a, b) => {
+    if (pinnedPaths) {
+      const aPinned = pinnedPaths.has(a.path);
+      const bPinned = pinnedPaths.has(b.path);
+      if (aPinned !== bPinned) return aPinned ? -1 : 1;
+    }
+
+    if (sortKey !== "type" && sortKey !== "ext" && a.isDir !== b.isDir) {
+      return a.isDir ? -1 : 1;
+    }
+    let cmp = 0;
+    if (sortKey === "name") {
+      cmp = byName(a, b);
+    } else if (sortKey === "size") {
+      cmp = a.size - b.size;
+    } else if (sortKey === "modified") {
+      cmp = (a.modified ?? 0) - (b.modified ?? 0);
+    } else if (sortKey === "created") {
+      cmp = (a.created ?? 0) - (b.created ?? 0);
+    } else if (sortKey === "permissions") {
+      const ap = a.permissions;
+      const bp = b.permissions;
+      if ((ap == null) !== (bp == null)) return ap == null ? 1 : -1;
+      cmp = (ap ?? "").localeCompare(bp ?? "");
+      if (cmp === 0) cmp = byName(a, b);
+    } else if (sortKey === "git") {
+      const ag = gitStatusOf?.(a.path) ?? "";
+      const bg = gitStatusOf?.(b.path) ?? "";
+      if (!ag !== !bg) return ag ? -1 : 1;
+      cmp = ag.localeCompare(bg);
+      if (cmp === 0) cmp = byName(a, b);
+    } else if (sortKey === "tags") {
+      const at = tagText(a);
+      const bt = tagText(b);
+      if (!at !== !bt) return at ? -1 : 1;
+      cmp = at.toLowerCase().localeCompare(bt.toLowerCase());
+      if (cmp === 0) cmp = byName(a, b);
+    } else if (sortKey === "ext") {
+      cmp = (a.extension ?? "").toLowerCase().localeCompare((b.extension ?? "").toLowerCase());
+      if (cmp === 0) cmp = byName(a, b);
+    } else if (sortKey === "type") {
+      const typeRank = (e: FileEntry) => {
+        if (e.isDir) return 0;
+        const ext = (e.extension ?? "").toLowerCase();
+        if (PRESET_EXTS.images.has(ext)) return 1;
+        if (PRESET_EXTS.code.has(ext)) return 2;
+        if (PRESET_EXTS.text.has(ext)) return 3;
+        if (PRESET_EXTS.microsoft.has(ext)) return 4;
+        if (PRESET_EXTS.archives.has(ext)) return 5;
+        return 6;
+      };
+      cmp = typeRank(a) - typeRank(b);
+      if (cmp === 0) cmp = byName(a, b);
+    }
+    return cmp * dir;
+  });
+}
 
 type SearchMode = "local" | "recursive" | "content";
 type PersistedSearch = { query: string; mode: SearchMode };
@@ -112,7 +202,7 @@ export type UseFileFilterReturn = {
   isContentActive: boolean;
 };
 
-export function useFileFilter({ entries, currentPath, tabId }: UseFileFilterArgs): UseFileFilterReturn {
+export function useFileFilter({ entries, currentPath, tabId, gitStatusOf, tagsOf }: UseFileFilterArgs): UseFileFilterReturn {
   const [initialSearch] = useState(() => loadSearchState(tabId));
   const [searchQuery, setSearchQuery] = useState(initialSearch.query);
   const [searchMode, setSearchMode] = useState<SearchMode>(initialSearch.mode);
@@ -302,6 +392,10 @@ export function useFileFilter({ entries, currentPath, tabId }: UseFileFilterArgs
     });
   }, [currentPath]);
 
+  // Git / タグの派生値はその列で並べているときだけ使う。他のキーで並べているときに
+  // Git 状態やタグが変わっても、並び替えをやり直さないようにする。
+  const sortGitStatusOf = sortKey === "git" ? gitStatusOf : undefined;
+  const sortTagsOf = sortKey === "tags" ? tagsOf : undefined;
 
   const filteredEntries = useMemo(() => {
     let list = entries;
@@ -370,43 +464,16 @@ export function useFileFilter({ entries, currentPath, tabId }: UseFileFilterArgs
       });
     }
 
-    const sorted = [...list].sort((a, b) => {
-      const aPinned = pinnedPaths.has(a.path);
-      const bPinned = pinnedPaths.has(b.path);
-      if (aPinned !== bPinned) return aPinned ? -1 : 1;
-
-      if (sortKey !== "type" && sortKey !== "ext" && a.isDir !== b.isDir) {
-        return a.isDir ? -1 : 1;
-      }
-      let cmp = 0;
-      if (sortKey === "name") {
-        cmp = a.name.toLowerCase().localeCompare(b.name.toLowerCase());
-      } else if (sortKey === "size") {
-        cmp = a.size - b.size;
-      } else if (sortKey === "modified") {
-        cmp = (a.modified ?? 0) - (b.modified ?? 0);
-      } else if (sortKey === "ext") {
-        cmp = (a.extension ?? "").toLowerCase().localeCompare((b.extension ?? "").toLowerCase());
-        if (cmp === 0) cmp = a.name.toLowerCase().localeCompare(b.name.toLowerCase());
-      } else if (sortKey === "type") {
-        const typeRank = (e: typeof a) => {
-          if (e.isDir) return 0;
-          const ext = (e.extension ?? "").toLowerCase();
-          if (PRESET_EXTS.images.has(ext)) return 1;
-          if (PRESET_EXTS.code.has(ext)) return 2;
-          if (PRESET_EXTS.text.has(ext)) return 3;
-          if (PRESET_EXTS.microsoft.has(ext)) return 4;
-          if (PRESET_EXTS.archives.has(ext)) return 5;
-          return 6;
-        };
-        cmp = typeRank(a) - typeRank(b);
-        if (cmp === 0) cmp = a.name.toLowerCase().localeCompare(b.name.toLowerCase());
-      }
-      return sortDir === "asc" ? cmp : -cmp;
+    const sorted = sortEntries(list, {
+      sortKey,
+      sortDir,
+      pinnedPaths,
+      gitStatusOf: sortGitStatusOf,
+      tagsOf: sortTagsOf,
     });
 
     return sorted;
-  }, [entries, showHidden, searchQuery, filterPreset, labelFilter, colorLabels, sortKey, sortDir, pinnedPaths, sizeMin, sizeMax, sizeUnit, dateMin, dateMax]);
+  }, [entries, showHidden, searchQuery, filterPreset, labelFilter, colorLabels, sortKey, sortDir, pinnedPaths, sizeMin, sizeMax, sizeUnit, dateMin, dateMax, sortGitStatusOf, sortTagsOf]);
 
   const isRecursiveActive = searchMode === "recursive" && !!searchQuery.trim();
   const isContentActive = searchMode === "content" && !!searchQuery.trim();

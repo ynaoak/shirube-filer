@@ -1,6 +1,7 @@
 import { useTranslation } from "react-i18next";
 import { useStatus } from "../../store/statusStore";
 import Icon from "../common/Icon";
+import { colLabel } from "../fileList/colLabels";
 
 function formatSize(bytes: number): string {
   if (bytes === 0) return "0 B";
@@ -118,14 +119,7 @@ export default function StatusBar() {
 
       {/* Sort indicator（ソートキーは生の値ではなく列名として表示する） */}
       {sortKey && sortDir && (() => {
-        const sortKeyLabels: Record<string, string> = {
-          name: t("fileList.colName"),
-          size: t("fileList.colSize"),
-          modified: t("fileList.colDate"),
-          ext: t("fileList.colExt"),
-          type: t("fileList.colType"),
-        };
-        const keyLabel = sortKeyLabels[sortKey] ?? sortKey;
+        const keyLabel = sortKey === "name" ? t("fileList.colName") : colLabel(t, sortKey);
         const dirLabel = sortDir === "asc" ? t("statusBar.sortAsc") : t("statusBar.sortDesc");
         return (
           <span

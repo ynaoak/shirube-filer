@@ -918,6 +918,22 @@ body,
   border-radius: 8px;
 }
 
+/* パスバーのスクロールバー: 溢れた時だけ高さが変わって中身がずれないよう、
+ * 常に 4px の細いガターを確保する。グローバル指定(win11/macOS)に勝つため
+ * クラスを二重にして詳細度を上げている。つまみのグローバルな透明 border は
+ * 4px のつまみを消してしまうので 0 にする。色は触らず macOS の hover 表示を保つ。 */
+.kf-path-scroll.kf-path-scroll::-webkit-scrollbar {
+  height: 4px;
+}
+.kf-path-scroll.kf-path-scroll::-webkit-scrollbar-thumb {
+  border: 0;
+  border-radius: 2px;
+  min-height: 0;
+}
+.kf-path-scroll.kf-path-scroll::-webkit-scrollbar-button {
+  display: none;
+}
+
 /* ── ナビゲーションペイン（左のツリー） ─────────────────────────────
  * 純正のナビゲーションペインは、選択項目を全幅のベタ塗りではなく
  * 左右を詰めた角丸のピルで示し、色もアクセントのベタ塗りではなく

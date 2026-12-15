@@ -151,6 +151,8 @@ export function buildFs(): Map<string, FileEntry[]> {
           size: c.dir ? 0 : c.size ?? 0,
           modified: T - days(c.ago ?? 0),
           extension: c.dir ? null : extOf(c.name),
+          created: T - days((c.ago ?? 0) + 30),
+          permissions: c.dir ? "rwxr-xr-x" : "rw-r--r--",
         };
       });
       map.set(self, entries);

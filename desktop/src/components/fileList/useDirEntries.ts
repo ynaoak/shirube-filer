@@ -6,6 +6,7 @@ import { FileEntry, ReadDirResult } from "../../types/fs";
 import type { LayoutAction } from "../../store/layoutStore";
 import { APP_EVENTS } from "../../lib/appEvents";
 import { showToast } from "../../lib/toast";
+import { isArchivePath, archiveDisplayName, archiveDiskParentDir } from "../../lib/archive";
 
 /** FS 変更通知による一覧の再読込を、この間隔より頻繁には行わない。 */
 const REFRESH_MIN_INTERVAL_MS = 500;
@@ -142,7 +143,13 @@ export function useDirEntries({
         // silent=true: FS-triggered or cross-pane sync — don't steal the active pane
         if (!silent) {
           setActivePaneId(paneId);
-          setActiveTreePath(result.path);
+          // アーカイブ内（archive://）はツリーに該当ノードが無いので、アーカイブの
+          // あるディスク上のフォルダを選択状態にする。
+          setActiveTreePath(
+            isArchivePath(result.path)
+              ? archiveDiskParentDir(result.path) ?? result.path
+              : result.path
+          );
         }
         dispatch({
           type: "UPDATE_TAB",
@@ -150,7 +157,9 @@ export function useDirEntries({
           tabId,
           patch: {
             path: result.path,
-            title: result.path.split(/[\\/]/).pop() || result.path,
+            title: isArchivePath(result.path)
+              ? archiveDisplayName(result.path)
+              : (result.path.split(/[\\/]/).pop() || result.path),
             history: historyRef.current,
             historyIndex: historyIndexRef.current,
           },
@@ -239,7 +248,9 @@ export function useDirEntries({
   //   - 直近の再読込から REFRESH_MIN_INTERVAL_MS 以内の通知はまとめて 1 回にする
   //   - ウィンドウが非表示の間は再読込せず、表示に戻ったときにまとめて反映する
   useEffect(() => {
-    if (!currentPath) return;
+    // アーカイブ内（archive://）はディスク上のフォルダではないため監視しない。
+    // 早期 return なのでクリーンアップ（unwatch_dir）も走らず対称になる。
+    if (!currentPath || isArchivePath(currentPath)) return;
     invoke("watch_dir", { path: currentPath }).catch(() => {});
 
     let disposed = false;

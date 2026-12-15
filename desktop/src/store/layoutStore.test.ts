@@ -105,3 +105,27 @@ describe("ペインを閉じたときのターミナル", () => {
     expect(collectTerminalIds(next)).toEqual(new Set());
   });
 });
+
+describe("CLOSE_TAB", () => {
+  it("最後の 1 枚を閉じるとペインごと消え、タブは隣のペインへ移らない", () => {
+    const ws = workspace(
+      split("root", [pane("p1", [fileTab("f1")]), pane("p2", [fileTab("f2")])])
+    );
+    const next = layoutReducer(ws, { type: "CLOSE_TAB", paneId: "p2", tabId: "f2" });
+    // 子が 1 つになった split は畳まれ、残るのは p1 のみ
+    const root = next.groups[0].root;
+    expect(root.type).toBe("pane");
+    expect((root as PaneNode).id).toBe("p1");
+    // 閉じた f2 が p1 に混ざっていないこと（CLOSE_PANE との違い）
+    expect((root as PaneNode).tabs.map((t) => t.id)).toEqual(["f1"]);
+  });
+
+  it("CLOSE_PANE は閉じたペインのタブを隣のペインへ引き継ぐ", () => {
+    const ws = workspace(
+      split("root", [pane("p1", [fileTab("f1")]), pane("p2", [fileTab("f2")])])
+    );
+    const next = layoutReducer(ws, { type: "CLOSE_PANE", paneId: "p2" });
+    const root = next.groups[0].root;
+    expect((root as PaneNode).tabs.map((t) => t.id)).toEqual(["f1", "f2"]);
+  });
+});

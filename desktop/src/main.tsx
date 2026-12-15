@@ -56,7 +56,7 @@ const isFolderCompareWindow = mode === "folder-compare";
 const isCloudBrowserWindow = mode === "cloud-browser";
 const isSyncLogWindow = mode === "sync-log";
 const isMdViewerWindow = mode === "md-viewer";
-const VALID_TABS = ["general", "display", "theme", "preview", "keybindings", "addon", "data", "layout"] as const;
+const VALID_TABS = ["general", "display", "theme", "preview", "keybindings", "addon", "data", "layout", "ai"] as const;
 const rawTab = searchParams.get("tab");
 const initialTab = (VALID_TABS.includes(rawTab as typeof VALID_TABS[number]) ? rawTab : "general") as Parameters<typeof SettingsModal>[0]["initialTab"];
 

@@ -47,7 +47,6 @@ pub fn save_context_menu_config(items: Vec<CustomMenuItem>) -> Result<(), String
 /// Run a user-configured shell command string.
 /// On Windows: cmd.exe /C <command>
 /// On Unix/macOS: sh -c <command>
-#[cfg(not(feature = "msstore"))]
 #[tauri::command(async)]
 pub fn run_user_command(command: String, cwd: Option<String>) -> Result<(), String> {
     #[cfg(windows)]

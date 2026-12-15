@@ -3,6 +3,8 @@ import i18n from "../../i18n";
 import { HL_TOKEN_KEYS } from "../../lib/highlightTheme";
 import { BUILTIN_THEME_IDS } from "../../lib/shikiHighlighter";
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import { SETTINGS_OPEN_TAB_EVENT } from "../../lib/appEvents";
 import { useTranslation } from "react-i18next";
 import { useModal } from "../../hooks/useModal";
 import Icon from "../common/Icon";
@@ -12,6 +14,7 @@ import { useTheme, THEMES, loadUserPresets, saveUserPresets, UserPreset, loadCus
 import { applyTheme, maybeApplyOsAccent } from "../providers/ThemeProvider";
 import { LayoutContext } from "../../store/layoutStore";
 import { AddonContext } from "../../store/addonStore";
+import { isMacPlatform } from "../../store/keybindingStore";
 import { useUiSettings, PreviewType, UiSettings } from "../../store/uiSettingsStore";
 import { serializeLayout, deserializeLayout, LayoutFormat } from "../../utils/layoutSerializer";
 import { Layout } from "../../types/layout";
@@ -20,11 +23,15 @@ import { open, save } from "@tauri-apps/plugin-dialog";
 import { revealItemInDir, openUrl } from "@tauri-apps/plugin-opener";
 import { HAS_UPDATER } from "../../buildConfig";
 import UpdateChecker from "../common/UpdateChecker";
+import { formatSize } from "../fileList/format";
+import { resetThumbnailMemo } from "../../lib/thumbnail";
 import { getVersion } from "@tauri-apps/api/app";
+import AiSettingsTab from "./settings/AiSettingsTab";
+import { backendErrorMessage } from "../../lib/organizeLocal";
 
 const FEEDBACK_URL = "https://github.com/ynaoak/shirube-filer/issues/new";
 
-type Tab = "general" | "theme" | "keybindings" | "display" | "layout" | "preview" | "addon" | "data";
+type Tab = "general" | "theme" | "keybindings" | "display" | "layout" | "preview" | "addon" | "data" | "ai";
 
 type Props = {
   onClose: () => void;
@@ -35,10 +42,17 @@ type Props = {
 };
 
 // ファイル選択ダイアログのフィルタ名は表示言語に合わせる
-const exeFilters = () => [
-  { name: i18n.t("settings.filterExecutable"), extensions: ["exe", "cmd", "bat"] },
-  { name: i18n.t("settings.filterAllFiles"), extensions: ["*"] },
-];
+// macOS では .app（バンドル）を選択候補にする。exe/cmd/bat は Windows 向けのため出さない。
+const exeFilters = () =>
+  isMacPlatform()
+    ? [
+        { name: i18n.t("settings.filterApplication"), extensions: ["app"] },
+        { name: i18n.t("settings.filterAllFiles"), extensions: ["*"] },
+      ]
+    : [
+        { name: i18n.t("settings.filterExecutable"), extensions: ["exe", "cmd", "bat"] },
+        { name: i18n.t("settings.filterAllFiles"), extensions: ["*"] },
+      ];
 
 // 組み込み shiki テーマ id → i18n ラベルキー（dark-plus / light-plus は
 // codePreviewTheme の "dark" / "light" に対応するため別扱い＝ここには含めない）。
@@ -331,10 +345,23 @@ export default function SettingsModal({ onClose, standalone = false, initialTab 
     { id: "keybindings", label: t("settings.tabKeybindings"), icon: "keyboard" },
     { id: "addon",       label: t("settings.tabAddon"),        icon: "extension",    disabled: true },
     { id: "data",        label: t("settings.tabData"),         icon: "import_export" },
+    { id: "ai",          label: t("settings.tabAi"),           icon: "smart_toy" },
     ...(!standalone ? [{ id: "layout" as Tab, label: t("settings.tabLayout"), icon: "view_quilt" }] : []),
   ];
 
   const [activeTab, setActiveTab] = useState<Tab>(initialTab ?? "general");
+  // 設定ウィンドウを開いたままメインから「AI タブを開く」などが来たら切り替える
+  useEffect(() => {
+    if (!standalone) return;
+    const unlisten = listen<string>(SETTINGS_OPEN_TAB_EVENT, (e) => {
+      const tab = TABS.find((x) => x.id === e.payload && !x.disabled);
+      if (tab) setActiveTab(tab.id);
+    }).catch(() => null);
+    return () => {
+      void unlisten.then((fn) => fn?.());
+    };
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [standalone]);
   // 一般タブの「アプリ情報」に表示するバージョン（取得失敗時は "—" のまま）
   const [appVersion, setAppVersion] = useState<string>("");
   useEffect(() => {
@@ -355,6 +382,7 @@ export default function SettingsModal({ onClose, standalone = false, initialTab 
   const [addonInstallError, setAddonInstallError] = useState<string | null>(null);
   const [addonUninstallingId, setAddonUninstallingId] = useState<string | null>(null);
   const [detectedShells, setDetectedShells] = useState<{ name: string; path: string }[] | null>(null);
+  const [detectedTerminals, setDetectedTerminals] = useState<{ name: string; path: string }[] | null>(null);
   // 同期履歴の破棄（データタブ）: 指定日時以前を手動で破棄する
   const [historyCutoff, setHistoryCutoff] = useState("");
   const [historyStatus, setHistoryStatus] = useState<string | null>(null);
@@ -406,6 +434,12 @@ export default function SettingsModal({ onClose, standalone = false, initialTab 
     setClearing(true);
     setClearStatus(null);
     try {
+      // 0) ローカル AI が動いている（整理の実行中・モデルのダウンロード中）なら、何も消さずにやめる
+      if (await invoke<boolean>("llm_is_busy")) {
+        setClearStatus(t("llm.error.inUse"));
+        setClearing(false);
+        return;
+      }
       // 1) OS 資格情報ストアのシークレットを削除
       //    1-a) クラウド同期ジョブ（account: `<jobId>:<provider>.<field>`）
       const SYNC_SECRET_FIELDS: Record<string, string[]> = {
@@ -436,7 +470,7 @@ export default function SettingsModal({ onClose, standalone = false, initialTab 
       setClearStatus(t("settings.dataClearDone"));
       setTimeout(() => location.reload(), 800);
     } catch (e) {
-      setClearStatus(String(e));
+      setClearStatus(backendErrorMessage(e, t));
       setClearing(false);
     }
   };
@@ -608,6 +642,15 @@ export default function SettingsModal({ onClose, standalone = false, initialTab 
     invoke<string>("get_ui_settings_path").then(setSettingsFilePath).catch(() => {});
   }, []);
 
+  // display タブが初めて表示された時に外部ターミナル一覧を取得
+  useEffect(() => {
+    if (activeTab === "display" && detectedTerminals === null) {
+      invoke<{ name: string; path: string }[]>("list_terminals")
+        .then(setDetectedTerminals)
+        .catch(() => setDetectedTerminals([]));
+    }
+  }, [activeTab, detectedTerminals]);
+
   // display タブが初めて表示された時にシェル一覧を取得
   useEffect(() => {
     if (activeTab === "display" && detectedShells === null) {
@@ -677,6 +720,24 @@ export default function SettingsModal({ onClose, standalone = false, initialTab 
   const showSettingsStatus = (msg: string) => {
     setSettingsStatus(msg);
     setTimeout(() => setSettingsStatus(null), 3000);
+  };
+
+  // サムネイルキャッシュ（Rust 生成）。データタブを開いたときにサイズを取得する。
+  const [thumbCacheSize, setThumbCacheSize] = useState<number | null>(null);
+  const refreshThumbCacheSize = () =>
+    invoke<number>("get_thumbnail_cache_size").then(setThumbCacheSize).catch(() => setThumbCacheSize(null));
+  useEffect(() => {
+    if (activeTab === "data") void refreshThumbCacheSize();
+  }, [activeTab]);
+  const handleClearThumbCache = async () => {
+    try {
+      await invoke("clear_thumbnail_cache");
+      resetThumbnailMemo();
+      await refreshThumbCacheSize();
+      showSettingsStatus(t("settings.thumbnailCacheCleared"));
+    } catch (e) {
+      showSettingsStatus(String(e));
+    }
   };
 
   const handleSettingsExport = async () => {
@@ -1217,6 +1278,100 @@ export default function SettingsModal({ onClose, standalone = false, initialTab 
                     <span className="text-xs" style={{ color: "var(--kf-text-muted)" }}>
                       {t("settings.terminalShellHint")}
                     </span>
+
+                    {/* 外部ターミナル */}
+                    <label className="text-xs mt-3" style={{ color: "var(--kf-text-muted)" }}>
+                      {t("settings.externalTerminalLabel")}
+                    </label>
+
+                    <div>
+                      <div className="text-xs mb-1" style={{ color: "var(--kf-text-muted)" }}>
+                        {t("settings.externalTerminalDetected")}
+                      </div>
+                      <select
+                        value={(() => {
+                          if (!uiSettings.externalTerminal) return "__default__";
+                          if (detectedTerminals?.some((s) => s.path === uiSettings.externalTerminal)) {
+                            return uiSettings.externalTerminal;
+                          }
+                          return "__custom__";
+                        })()}
+                        onChange={(e) => {
+                          const v = e.target.value;
+                          if (v === "__default__") setUiSettings({ externalTerminal: "" });
+                          else if (v !== "__custom__") setUiSettings({ externalTerminal: v });
+                        }}
+                        className="w-full rounded px-3 py-1.5 text-xs outline-none"
+                        style={{
+                          backgroundColor: "var(--kf-bg-primary)",
+                          border: "1px solid var(--kf-border)",
+                          color: "var(--kf-text-primary)",
+                        }}
+                      >
+                        <option value="__default__">
+                          {t("settings.externalTerminalDefault")}
+                        </option>
+                        {detectedTerminals === null ? (
+                          <option disabled>{t("settings.terminalShellDetecting")}</option>
+                        ) : (
+                          detectedTerminals.map((s) => (
+                            <option key={s.path} value={s.path}>{s.name}</option>
+                          ))
+                        )}
+                        {/* 現在値が検出リストにない場合のみ「カスタム」を表示 */}
+                        {uiSettings.externalTerminal &&
+                          detectedTerminals !== null &&
+                          !detectedTerminals.some((s) => s.path === uiSettings.externalTerminal) && (
+                            <option value="__custom__">{t("settings.externalTerminalCustom")}</option>
+                          )}
+                      </select>
+                    </div>
+
+                    <div>
+                      <div className="text-xs mb-1" style={{ color: "var(--kf-text-muted)" }}>
+                        {t("settings.externalTerminalCustomPath")}
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="text"
+                          value={uiSettings.externalTerminal}
+                          onChange={(e) => setUiSettings({ externalTerminal: e.target.value })}
+                          placeholder={t("settings.externalTerminalPlaceholder")}
+                          className="flex-1 rounded px-3 py-1.5 text-xs outline-none font-mono"
+                          style={{
+                            backgroundColor: "var(--kf-bg-primary)",
+                            border: "1px solid var(--kf-border)",
+                            color: "var(--kf-text-primary)",
+                          }}
+                        />
+                        <button
+                          onClick={async () => {
+                            const selected = await open({
+                              multiple: false,
+                              directory: false,
+                              filters: exeFilters(),
+                            });
+                            if (typeof selected === "string") {
+                              setUiSettings({ externalTerminal: selected });
+                            }
+                          }}
+                          className="flex items-center gap-1 px-2 py-1.5 rounded text-xs shrink-0 hover:opacity-80"
+                          style={{
+                            border: "1px solid var(--kf-border)",
+                            color: "var(--kf-text-secondary)",
+                            backgroundColor: "var(--kf-bg-primary)",
+                          }}
+                          title={t("settings.selectFile")}
+                        >
+                          <Icon name="folder_open" size={13} />
+                          {t("settings.browse")}
+                        </button>
+                      </div>
+                    </div>
+
+                    <span className="text-xs" style={{ color: "var(--kf-text-muted)" }}>
+                      {t("settings.externalTerminalHint")}
+                    </span>
                   </div>
                 </div>
                 {settingsFilePath && (
@@ -1609,6 +1764,23 @@ export default function SettingsModal({ onClose, standalone = false, initialTab 
                 )}
               </div>
 
+              {/* ── サムネイルキャッシュ ─────────────────────────── */}
+              <div className="pt-2 flex items-center gap-3 text-xs" style={{ borderTop: "1px solid var(--kf-border)" }}>
+                <span className="mt-4" style={{ color: "var(--kf-text-secondary)" }}>
+                  {t("settings.thumbnailCacheLabel")}: {thumbCacheSize === null ? "—" : formatSize(thumbCacheSize)}
+                </span>
+                <button
+                  onClick={handleClearThumbCache}
+                  className="mt-4 px-3 py-1 rounded text-xs"
+                  style={{ border: "1px solid var(--kf-border)", color: "var(--kf-text-primary)" }}
+                >
+                  {t("settings.thumbnailCacheClear")}
+                </button>
+                {settingsStatus && (
+                  <span className="mt-4" style={{ color: "var(--kf-text-muted)" }}>{settingsStatus}</span>
+                )}
+              </div>
+
               {/* ── すべてのデータを削除（初期化）───────────────── */}
               <div className="pt-2" style={{ borderTop: "1px solid var(--kf-border)" }}>
                 <div className="font-semibold mb-1 mt-4" style={{ color: "var(--kf-error)" }}>{t("settings.dataClearTitle")}</div>
@@ -1630,6 +1802,8 @@ export default function SettingsModal({ onClose, standalone = false, initialTab 
               </div>
             </div>
           )}
+
+          {activeTab === "ai" && <AiSettingsTab />}
 
           {activeTab === "addon" && (
             <div className="flex-1 overflow-y-auto p-4 flex flex-col gap-3">

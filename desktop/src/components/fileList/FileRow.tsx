@@ -56,7 +56,22 @@ export type FileRowProps = {
   onDragLeave: (e: React.DragEvent) => void;
   onDrop: (e: React.DragEvent, dirPath: string) => void;
   labels: RowLabels;
+  /** Git 列の状態コード（"M" / "A" / "D" / "U" など）。Git 列を表示しないときは undefined */
+  gitStatus?: string;
+  /** タグ列の表示文字列（", " 区切り）。タグ列を表示しないときは undefined */
+  tagsText?: string;
 };
+
+/** Git 状態コード → 文字色（テーマ変数）。該当なしは undefined。 */
+function gitStatusColor(code: string | undefined): string | undefined {
+  switch (code) {
+    case "M": return "var(--kf-warning)";
+    case "A":
+    case "U": return "var(--kf-success)";
+    case "D": return "var(--kf-error)";
+    default: return undefined;
+  }
+}
 
 const FileRow = memo(function FileRow(p: FileRowProps) {
   const {
@@ -67,6 +82,7 @@ const FileRow = memo(function FileRow(p: FileRowProps) {
     virtualRowSize, virtualRowStart, isDirDroppable,
     onClick, onDoubleClick, onContextMenu,
     onDragStart, onDragEnd, onDragOver, onDragLeave, onDrop, labels,
+    gitStatus, tagsText,
   } = p;
 
   // Direct DOM hover paint — avoids any React state for hover.
@@ -81,6 +97,7 @@ const FileRow = memo(function FileRow(p: FileRowProps) {
     }
   };
 
+  const gitColor = gitStatusColor(gitStatus);
   const diffColor = diffStatus === "modified" ? "#f59e0b" : "#60a5fa";
   const diffTitle = diffStatus === "modified" ? labels.diffChanged : labels.diffThisPaneOnly;
 
@@ -209,12 +226,16 @@ const FileRow = memo(function FileRow(p: FileRowProps) {
         {visibleColsList.map((col) => (
           <span
             key={col}
-            className="text-right text-xs truncate"
+            className={`text-right text-xs truncate${col === "permissions" ? " font-mono" : ""}`}
+            title={col === "tags" && tagsText ? tagsText : undefined}
             style={{
               paddingLeft: 6,
               paddingRight: 6,
               // 濃い選択塗りの上では、灰色のままだと沈む。
-              color: isSelected && !isDragOver ? "var(--kf-sel-fg-muted)" : "var(--kf-text-muted)",
+              // Git 列は状態色で塗る。選択行では状態色が沈むので選択前景色にする。
+              color: isSelected && !isDragOver
+                ? (col === "git" && gitColor ? "var(--kf-sel-fg)" : "var(--kf-sel-fg-muted)")
+                : (col === "git" && gitColor ? gitColor : "var(--kf-text-muted)"),
               ...(showColumnDividers ? { borderRight: "1px solid var(--kf-border-soft)" } : {}),
             }}
           >
@@ -228,6 +249,7 @@ const FileRow = memo(function FileRow(p: FileRowProps) {
                   : "")
               : formatSize(entry.size))}
             {col === "modified" && formatDate(entry.modified, dateRelative)}
+            {col === "created" && formatDate(entry.created, dateRelative)}
             {col === "ext" && (entry.extension ? `.${entry.extension}` : "")}
             {col === "type" && (entry.isDir ? labels.typeFolder : (() => {
               const ext = (entry.extension ?? "").toLowerCase();
@@ -238,6 +260,9 @@ const FileRow = memo(function FileRow(p: FileRowProps) {
               if (PRESET_EXTS.archives.has(ext)) return labels.typeArchive;
               return labels.typeFile;
             })())}
+            {col === "permissions" && (entry.permissions ?? "—")}
+            {col === "git" && (gitStatus ?? "")}
+            {col === "tags" && (tagsText ?? "")}
           </span>
         ))}
       </div>

@@ -7,6 +7,10 @@ export type FileEntry = {
   size: number;
   modified: number | null;
   extension: string | null;
+  /** 作成日時（UNIX 秒）。取得できない場合は null */
+  created: number | null;
+  /** Unix のパーミッション文字列（例: "rwxr-xr-x"）。Windows・仮想パスでは null */
+  permissions: string | null;
 };
 
 export type ReadDirResult = {

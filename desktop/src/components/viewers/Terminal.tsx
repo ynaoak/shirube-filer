@@ -1,6 +1,6 @@
-import { useEffect, useRef, useCallback } from "react";
+import { useEffect, useRef, useCallback, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Terminal as XTerm } from "@xterm/xterm";
+import { Terminal as XTerm, type ILink } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import { invoke } from "@tauri-apps/api/core";
@@ -13,7 +13,17 @@ import {
   acquireTerminal,
   releaseTerminal,
   type TerminalHandle,
+  type TerminalPathMenu,
 } from "../../lib/terminalRegistry";
+import { findPathCandidates, resolveTerminalPath } from "../../lib/terminalPathLinks";
+import {
+  getHomeDir,
+  openPathInNewTab,
+  openPathInNewWindow,
+  revealPathInExplorer,
+  statPath,
+} from "../../lib/terminalPathActions";
+import ContextMenu from "../common/ContextMenu";
 import { useUiSettings } from "../../store/uiSettingsStore";
 
 type PtyOutput = {
@@ -88,8 +98,83 @@ function createTerminalHandle(options: {
   const fitAddon = new FitAddon();
   xterm.loadAddon(fitAddon);
   xterm.loadAddon(new WebLinksAddon());
+
+  // 相対パスの解決に使う現在のディレクトリ。OSC 7（pty-cwd）で更新する。
+  let currentCwd = cwd;
+  let pathMenuListener: ((menu: TerminalPathMenu) => void) | null = null;
+  // いまマウスが乗っているパスリンク（右クリックメニューの対象）
+  let hoveredPath: { path: string; isDir: boolean } | null = null;
+
+  // 出力中のファイル／フォルダのパスをリンクにする。実在するものだけ。
+  // URL は WebLinksAddon の担当なので、パス候補の検出側で除外している。
+  xterm.registerLinkProvider({
+    provideLinks: (bufferLineNumber, callback) => {
+      const buffer = xterm.buffer.active;
+      // 折り返された行は 1 つの論理行として扱う
+      let first = bufferLineNumber - 1;
+      while (first > 0 && buffer.getLine(first)?.isWrapped) first--;
+      let text = "";
+      let row = first;
+      for (;;) {
+        const line = buffer.getLine(row);
+        if (!line) break;
+        const next = buffer.getLine(row + 1);
+        const wrapsOn = !!next?.isWrapped;
+        text += line.translateToString(!wrapsOn);
+        if (!wrapsOn) break;
+        row++;
+      }
+      const candidates = findPathCandidates(text);
+      if (candidates.length === 0) {
+        callback(undefined);
+        return;
+      }
+      const cols = xterm.cols;
+      const at = (offset: number) => ({
+        x: (offset % cols) + 1,
+        y: first + 1 + Math.floor(offset / cols),
+      });
+      void (async () => {
+        const home = await getHomeDir();
+        const links: ILink[] = [];
+        await Promise.all(
+          candidates.map(async (c) => {
+            const resolved = resolveTerminalPath(c.raw, currentCwd, home);
+            if (!resolved) return;
+            const kind = await statPath(resolved);
+            if (!kind || disposed) return;
+            links.push({
+              range: { start: at(c.start), end: at(c.end - 1) },
+              text: c.raw,
+              decorations: { underline: true, pointerCursor: true },
+              // Ctrl/Cmd+クリックで新しいタブに開く（素のクリックは選択操作を邪魔しない）
+              activate: (event) => {
+                if (event.ctrlKey || event.metaKey) openPathInNewTab(resolved, kind.isDir);
+              },
+              hover: () => {
+                hoveredPath = { path: resolved, isDir: kind.isDir };
+              },
+              leave: () => {
+                if (hoveredPath?.path === resolved) hoveredPath = null;
+              },
+            });
+          })
+        );
+        callback(links.length > 0 ? links : undefined);
+      })();
+    },
+  });
   // DOM に入れてから開く（切り離された要素で開くと文字サイズが測れない）
   xterm.open(element);
+
+  // パスリンク上の右クリックだけ横取りしてメニューを出す。それ以外は従来どおり。
+  const onContextMenu = (e: MouseEvent) => {
+    if (!hoveredPath || !pathMenuListener) return;
+    e.preventDefault();
+    e.stopPropagation();
+    pathMenuListener({ x: e.clientX, y: e.clientY, ...hoveredPath });
+  };
+  element.addEventListener("contextmenu", onContextMenu, true);
 
   let disposed = false;
   let startupCommandTimer: ReturnType<typeof setTimeout> | null = null;
@@ -112,6 +197,7 @@ function createTerminalHandle(options: {
     // OSC 7 cwd 変更を受信 → kf-terminal-cwd CustomEvent として中継
     const unlistenCwd = await listen<PtyCwd>("pty-cwd", (event) => {
       if (event.payload.terminalId === terminalId) {
+        currentCwd = event.payload.cwd;
         window.dispatchEvent(
           new CustomEvent(APP_EVENTS.TERMINAL_CWD, {
             detail: { terminalId, cwd: event.payload.cwd },
@@ -167,6 +253,9 @@ function createTerminalHandle(options: {
   setup();
 
   return {
+    setPathMenuListener: (listener) => {
+      pathMenuListener = listener;
+    },
     attach: (nextHost: HTMLElement) => {
       // 同じ表示先なら触らない（付け替えると描画が一度消える）
       if (element.parentElement !== nextHost) nextHost.appendChild(element);
@@ -194,6 +283,7 @@ function createTerminalHandle(options: {
       unlistens.forEach((fn) => fn());
       unlistens.length = 0;
       dropTerminalCommand(terminalId);
+      element.removeEventListener("contextmenu", onContextMenu, true);
       element.remove();
       xterm.dispose();
       invoke("pty_kill", { terminalId }).catch(console.error);
@@ -210,6 +300,7 @@ export default function Terminal({ tab, isActive }: Props) {
   // OSC 7 で tab.cwd が更新されたり設定が変わっても PTY は作り直さない。
   const initialCwdRef = useRef(tab.cwd);
   const initialShellRef = useRef(uiSettings.terminalShell);
+  const [pathMenu, setPathMenu] = useState<TerminalPathMenu | null>(null);
   const tRef = useRef(t);
   tRef.current = t;
 
@@ -227,6 +318,7 @@ export default function Terminal({ tab, isActive }: Props) {
       })
     );
     handleRef.current = handle;
+    handle.setPathMenuListener(setPathMenu);
     handle.attach(host);
 
     // react-resizable-panels がパネルサイズを確定するのを待ってから測る。
@@ -243,6 +335,7 @@ export default function Terminal({ tab, isActive }: Props) {
       // React は作り直しになる。ここで実体を捨てるとシェルのプロセスまで
       // 死ぬので、表示先から外すだけにする。片付けはタブが閉じられたときに
       // LayoutRoot（レイアウト外のシェルは持ち主）が disposeTerminal で行う。
+      handle.setPathMenuListener(null);
       releaseTerminal(tab.terminalId);
       handleRef.current = null;
     };
@@ -294,6 +387,7 @@ export default function Terminal({ tab, isActive }: Props) {
   }, [isActive, tab.terminalId]);
 
   return (
+    <>
     <div
       ref={hostRef}
       className="w-full h-full bg-neutral-950 p-1 overflow-hidden"
@@ -309,5 +403,36 @@ export default function Terminal({ tab, isActive }: Props) {
       }}
       onClick={() => handleRef.current?.focus()}
     />
+    {pathMenu && (
+      <ContextMenu
+        x={pathMenu.x}
+        y={pathMenu.y}
+        onClose={() => {
+          setPathMenu(null);
+          handleRef.current?.focus();
+        }}
+        items={[
+          {
+            type: "item",
+            label: t("terminal.openInNewTab"),
+            icon: "tab",
+            action: () => openPathInNewTab(pathMenu.path, pathMenu.isDir),
+          },
+          {
+            type: "item",
+            label: t("terminal.openInNewWindow"),
+            icon: "open_in_new",
+            action: () => void openPathInNewWindow(pathMenu.path, pathMenu.isDir),
+          },
+          {
+            type: "item",
+            label: t("terminal.openInExplorer"),
+            icon: "folder_open",
+            action: () => void revealPathInExplorer(pathMenu.path),
+          },
+        ]}
+      />
+    )}
+    </>
   );
 }

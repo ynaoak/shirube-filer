@@ -111,6 +111,21 @@ jobs:
             rustTarget: ""
             args: ""
     runs-on: ${{ matrix.os }}
+    # 組み込みローカル LLM（llama.cpp / ggml）の x86_64 向け CPU 命令を x86-64-v3（AVX2・FMA・F16C・BMI2。
+    # 2013 年頃以降の CPU）に固定する。llama-cpp-sys-2 は GGML_NATIVE=OFF でビルドし、ggml の CMake 既定は
+    # ネイティブビルドなら AVX2 等を有効にするが、クロスビルドや SOURCE_DATE_EPOCH 指定時は SSE のみになり
+    # CPU 推論が数倍遅くなる。ランナーの条件に依らず配布物の命令セットを揃えるため明示する。
+    # 実行時に命令を選ぶ GGML_CPU_ALL_VARIANTS は GGML_BACKEND_DL（バックエンドを別 DLL で同梱）が必須で、
+    # 静的リンクの配布物に向かないため使わない。
+    # 命令が足りない CPU ではアプリ側（desktop/src-tauri/src/local_llm/engine.rs）がモデルを読む前に検出して案内を出す。
+    # ggml の CPU バックエンドだけに効き（アプリ本体の Rust コードは従来どおり）、aarch64 では無視される。
+    env:
+      GGML_SSE42: "ON"
+      GGML_AVX: "ON"
+      GGML_AVX2: "ON"
+      GGML_FMA: "ON"
+      GGML_F16C: "ON"
+      GGML_BMI2: "ON"
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -127,14 +142,35 @@ jobs:
             exit 1
           fi
 
-      # Tauri v2 のシステム依存（WebKitGTK 4.1 / D-Bus 等）
+      # Tauri v2 のシステム依存（WebKitGTK 4.1 / D-Bus 等）と、組み込みローカル LLM の
+      # llama.cpp ビルド用（cmake・clang / libclang-dev は llama-cpp-sys-2 の CMake ビルドと bindgen 用）
       - name: Install Linux dependencies
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y \
+            cmake clang libclang-dev \
             libwebkit2gtk-4.1-dev librsvg2-dev patchelf build-essential file \
             libssl-dev libgtk-3-dev libayatana-appindicator3-dev libdbus-1-dev
+
+      # 組み込みローカル LLM: llama-cpp-sys-2 は同梱の llama.cpp を CMake + C/C++ でビルドし、
+      # bindgen が libclang を使う。ランナーには CMake・コンパイラ（MSVC / Xcode clang）が入っているが、
+      # Windows の libclang は LLVM の場所を明示し、無ければ入れる。
+      - name: Check llama.cpp build tools (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $llvm = "C:\Program Files\LLVM\bin"
+          if (-not (Test-Path "$llvm\libclang.dll")) { choco install llvm -y --no-progress }
+          "LIBCLANG_PATH=$llvm" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          cmake --version
+
+      - name: Check llama.cpp build tools (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          command -v cmake >/dev/null || brew install cmake
+          cmake --version
+          clang --version
 
       - uses: pnpm/action-setup@v4
         with:

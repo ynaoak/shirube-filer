@@ -167,7 +167,9 @@ export default function FolderCompare({ leftPath = "", rightPath = "", onClose, 
         : leftDir;
       const destPath = `${destDir}${sep}${relNorm}`;
       try {
-        await invoke("copy_item", { src, dest: destPath });
+        // 差分ありの項目は同期先に同名がある。利用者が方向を選んで同期した
+        // ものなので上書きする。片側だけの項目は上書きしない。
+        await invoke("copy_item", { src, dest: destPath, overwrite: entry.status === "modified" });
       } catch (e) {
         errors.push(`${entry.relativePath}: ${e}`);
       }

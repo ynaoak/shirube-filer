@@ -1,14 +1,17 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { OptionalCol } from "./constants";
+import { DEFAULT_COL_WIDTHS, OptionalCol } from "./constants";
 
-type ColWidths = { size: number; modified: number; ext: number; type: number };
+type ColWidths = Record<OptionalCol, number>;
 
 /** Manages column widths, column visibility, the column header context menu, and the resize drag handler. */
 export function useTableColumns({ tabId }: { tabId: string }) {
   const [colWidths, setColWidths] = useState<ColWidths>(() => {
     const raw = localStorage.getItem(`kf-col-widths-${tabId}`);
-    // 更新日は "2026/12/15" のような絶対日付が省略されずに収まる幅を既定にする
-    return raw ? (JSON.parse(raw) as ColWidths) : { size: 76, modified: 110, ext: 48, type: 48 };
+    // 保存済みの幅に後から増えた列のキーが無くても、既定値で補って壊れないようにする
+    if (raw) {
+      try { return { ...DEFAULT_COL_WIDTHS, ...(JSON.parse(raw) as Partial<ColWidths>) }; } catch {}
+    }
+    return { ...DEFAULT_COL_WIDTHS };
   });
 
   const [visibleCols, setVisibleCols] = useState<Set<OptionalCol>>(() => {
