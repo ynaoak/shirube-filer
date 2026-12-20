@@ -52,6 +52,12 @@ export type UiSettings = {
    *  "system" = OS シェルのアイコン（Windows エクスプローラーと同じ絵柄）。
    *  system は非 Windows では取得できないため内蔵アイコンにフォールバックする。 */
   iconSet: IconSet;
+  /** サムネイルキャッシュ: この日数使われなかったものを自動削除する。0 = 無期限。既定 30。 */
+  thumbnailCacheMaxAgeDays: number;
+  /** サムネイルキャッシュ: 合計がこの MB を超えたら古いものから削除する。0 = 無制限。既定 1024。 */
+  thumbnailCacheMaxMB: number;
+  /** グリッド表示でフォルダの中身（代表画像・種類アイコン）をサムネイルで見せる。既定 true。 */
+  folderThumbnails: boolean;
 };
 
 /** ファイル一覧のアイコンセット。一覧とドラッグ中のカードで共有する。 */
@@ -82,12 +88,15 @@ function readSettings(): UiSettings {
         followOsAccent: parsed.followOsAccent ?? false,
         syncHistoryLimit: parsed.syncHistoryLimit ?? 10000,
         iconSet: parsed.iconSet ?? "material",
+        thumbnailCacheMaxAgeDays: parsed.thumbnailCacheMaxAgeDays ?? 30,
+        thumbnailCacheMaxMB: parsed.thumbnailCacheMaxMB ?? 1024,
+        folderThumbnails: parsed.folderThumbnails ?? true,
       };
     }
   } catch {
     // ignore
   }
-  return { showHiddenFiles: false, terminalShell: "", externalTerminal: "", language: savedLang, previewExtConfig: {}, showColumnDividers: false, showRowDividers: false, autoShowPreview: false, autoShowTaskPanel: true, autoCalcDirSizes: false, fileAssociations: {}, followOsAccent: false, codePreviewTheme: "dark", markdownPreviewTheme: "app", codeHighlightColors: {}, customCodeTheme: null, syncHistoryLimit: 10000, iconSet: "material" };
+  return { showHiddenFiles: false, terminalShell: "", externalTerminal: "", language: savedLang, previewExtConfig: {}, showColumnDividers: false, showRowDividers: false, autoShowPreview: false, autoShowTaskPanel: true, autoCalcDirSizes: false, fileAssociations: {}, followOsAccent: false, codePreviewTheme: "dark", markdownPreviewTheme: "app", codeHighlightColors: {}, customCodeTheme: null, syncHistoryLimit: 10000, iconSet: "material", thumbnailCacheMaxAgeDays: 30, thumbnailCacheMaxMB: 1024, folderThumbnails: true };
 }
 
 function mergeSettings(base: UiSettings, override: Partial<UiSettings>): UiSettings {
@@ -110,6 +119,9 @@ function mergeSettings(base: UiSettings, override: Partial<UiSettings>): UiSetti
     followOsAccent: override.followOsAccent ?? base.followOsAccent,
     syncHistoryLimit: override.syncHistoryLimit ?? base.syncHistoryLimit,
     iconSet: override.iconSet ?? base.iconSet,
+    thumbnailCacheMaxAgeDays: override.thumbnailCacheMaxAgeDays ?? base.thumbnailCacheMaxAgeDays,
+    thumbnailCacheMaxMB: override.thumbnailCacheMaxMB ?? base.thumbnailCacheMaxMB,
+    folderThumbnails: override.folderThumbnails ?? base.folderThumbnails,
   };
 }
 

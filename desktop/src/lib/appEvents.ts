@@ -33,6 +33,9 @@ export const APP_EVENTS = {
   OPEN_PATH_IN_NEW_TAB: "kf-open-path-in-new-tab",
   /** FileList → LayoutRoot: 「AI で整理…」の依頼ダイアログを開く。detail: { path: string }（対象フォルダ） */
   OPEN_ORGANIZE_REQUEST: "kf-open-organize-request",
+  /** サムネイルを破棄して再生成させる通知（手動リフレッシュ）。
+   *  Thumbnail が受けて、自分のパスが含まれていれば再要求する。detail: { paths: string[] } */
+  THUMBNAILS_INVALIDATED: "kf-thumbnails-invalidated",
 } as const;
 
 /** メイン → 設定ウィンドウ（Tauri イベント）: 開いている設定ウィンドウのタブを切り替える。payload: タブ id */

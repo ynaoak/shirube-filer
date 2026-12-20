@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { ViewMode } from "../../types/fileListTypes";
-import type { GridItemSize } from "./viewZoom";
+import { isGridSize, type GridItemSize } from "./viewZoom";
 
 /**
  * 保存済みの表示形式を読む。
@@ -20,7 +20,7 @@ export function useViewSettings({ tabId }: { tabId: string }) {
   const [viewMode, setViewMode] = useState<ViewMode>(() => readViewMode(tabId));
   const [gridItemSize, setGridItemSize] = useState<GridItemSize>(() => {
     const v = Number(localStorage.getItem(`kf-grid-size-${tabId}`));
-    return v === 64 || v === 96 || v === 128 ? v : 96;
+    return isGridSize(v) ? v : 96;
   });
   const [dateRelative, setDateRelative] = useState(
     () => localStorage.getItem("kf-date-relative") === "1"

@@ -25,6 +25,7 @@ import { HAS_UPDATER } from "../../buildConfig";
 import UpdateChecker from "../common/UpdateChecker";
 import { formatSize } from "../fileList/format";
 import { resetThumbnailMemo } from "../../lib/thumbnail";
+import { pruneArgs, type PruneResult } from "../../hooks/useThumbnailCachePruner";
 import { getVersion } from "@tauri-apps/api/app";
 import AiSettingsTab from "./settings/AiSettingsTab";
 import { backendErrorMessage } from "../../lib/organizeLocal";
@@ -738,6 +739,22 @@ export default function SettingsModal({ onClose, standalone = false, initialTab 
     } catch (e) {
       showSettingsStatus(String(e));
     }
+  };
+
+  // 自動削除の設定変更。保存後すぐ現在の設定で実行し、表示サイズを更新する
+  // （メインウィンドウ側のフックも設定変更を受けて実行するが、こちらは表示更新のため）。
+  const handleThumbCachePolicyChange = async (patch: { thumbnailCacheMaxAgeDays?: number; thumbnailCacheMaxMB?: number }) => {
+    setUiSettings(patch);
+    const next = { ...uiSettings, ...patch };
+    try {
+      await invoke<PruneResult>(
+        "prune_thumbnail_cache",
+        pruneArgs(next.thumbnailCacheMaxAgeDays, next.thumbnailCacheMaxMB),
+      );
+    } catch (e) {
+      console.warn("prune_thumbnail_cache failed:", e);
+    }
+    await refreshThumbCacheSize();
   };
 
   const handleSettingsExport = async () => {
@@ -1779,6 +1796,43 @@ export default function SettingsModal({ onClose, standalone = false, initialTab 
                 {settingsStatus && (
                   <span className="mt-4" style={{ color: "var(--kf-text-muted)" }}>{settingsStatus}</span>
                 )}
+              </div>
+
+              <label className="flex items-center gap-3 cursor-pointer select-none text-xs">
+                <Toggle on={uiSettings.folderThumbnails} onToggle={() => setUiSettings({ folderThumbnails: !uiSettings.folderThumbnails })} />
+                <span style={{ color: "var(--kf-text-secondary)" }}>{t("settings.folderThumbnails")}</span>
+              </label>
+
+              <div className="flex flex-col gap-2 text-xs">
+                <label className="flex items-center gap-3 select-none" style={{ color: "var(--kf-text-secondary)" }}>
+                  {t("settings.thumbnailCacheMaxAge")}
+                  <select
+                    value={uiSettings.thumbnailCacheMaxAgeDays}
+                    onChange={(e) => void handleThumbCachePolicyChange({ thumbnailCacheMaxAgeDays: Number(e.target.value) })}
+                    className="px-2 py-1 rounded text-xs"
+                    style={{ backgroundColor: "var(--kf-bg-tertiary)", color: "var(--kf-text-primary)", border: "1px solid var(--kf-border)" }}
+                  >
+                    <option value={7}>{t("settings.thumbnailCacheMaxAgeDays", { count: 7 })}</option>
+                    <option value={30}>{t("settings.thumbnailCacheMaxAgeDays", { count: 30 })}</option>
+                    <option value={90}>{t("settings.thumbnailCacheMaxAgeDays", { count: 90 })}</option>
+                    <option value={0}>{t("settings.thumbnailCacheUnlimited")}</option>
+                  </select>
+                </label>
+                <label className="flex items-center gap-3 select-none" style={{ color: "var(--kf-text-secondary)" }}>
+                  {t("settings.thumbnailCacheMaxSize")}
+                  <select
+                    value={uiSettings.thumbnailCacheMaxMB}
+                    onChange={(e) => void handleThumbCachePolicyChange({ thumbnailCacheMaxMB: Number(e.target.value) })}
+                    className="px-2 py-1 rounded text-xs"
+                    style={{ backgroundColor: "var(--kf-bg-tertiary)", color: "var(--kf-text-primary)", border: "1px solid var(--kf-border)" }}
+                  >
+                    <option value={256}>{formatSize(256 * 1024 * 1024)}</option>
+                    <option value={512}>{formatSize(512 * 1024 * 1024)}</option>
+                    <option value={1024}>{formatSize(1024 * 1024 * 1024)}</option>
+                    <option value={2048}>{formatSize(2048 * 1024 * 1024)}</option>
+                    <option value={0}>{t("settings.thumbnailCacheUnlimited")}</option>
+                  </select>
+                </label>
               </div>
 
               {/* ── すべてのデータを削除（初期化）───────────────── */}

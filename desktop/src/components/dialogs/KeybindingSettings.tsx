@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import { useKeybindings } from "../../store/keybindingStore";
+import { useKeybindings, formatKeyLabel, keyAppliesToPlatform } from "../../store/keybindingStore";
+import { KEY_CAPTURE_ATTR } from "../../hooks/useWindowShortcuts";
 import { KeyDescriptor, KeyBinding, ShortcutAction } from "../../types/keybinding";
 import Icon from "../common/Icon";
 
@@ -25,21 +26,19 @@ const ACTION_DESCRIPTION_MAP: Record<string, string> = {
 
 type Props = { onClose: () => void; embedded?: boolean };
 
-function keyLabel(k: KeyDescriptor): string {
-  const parts: string[] = [];
-  if (k.ctrl)  parts.push("Ctrl");
-  if (k.meta)  parts.push("⌘");
-  if (k.shift) parts.push("Shift");
-  if (k.alt)   parts.push("Alt");
-  parts.push(k.key.length === 1 ? k.key.toUpperCase() : k.key);
-  return parts.join("+");
+// 表示ラベルは OS に合わせる（meta は macOS で ⌘、それ以外で Win）。
+const keyLabel = formatKeyLabel;
+
+/** 実行中の OS で有効なキーだけ（他 OS 専用の既定キーは表示・競合判定から外す）。 */
+function activeKeys(b: KeyBinding): KeyDescriptor[] {
+  return b.keys.filter((k) => keyAppliesToPlatform(k));
 }
 
 /** Returns a map of "normalized key string" → actions that use it */
 function buildConflictMap(bindings: KeyBinding[]): Map<string, ShortcutAction[]> {
   const map = new Map<string, ShortcutAction[]>();
   for (const b of bindings) {
-    for (const k of b.keys) {
+    for (const k of activeKeys(b)) {
       const label = keyLabel(k);
       const existing = map.get(label) ?? [];
       if (!existing.includes(b.action)) existing.push(b.action);
@@ -50,7 +49,7 @@ function buildConflictMap(bindings: KeyBinding[]): Map<string, ShortcutAction[]>
 }
 
 function isConflicted(binding: KeyBinding, conflictMap: Map<string, ShortcutAction[]>): boolean {
-  return binding.keys.some((k) => (conflictMap.get(keyLabel(k))?.length ?? 0) > 1);
+  return activeKeys(binding).some((k) => (conflictMap.get(keyLabel(k))?.length ?? 0) > 1);
 }
 
 export default function KeybindingSettings({ onClose, embedded }: Props) {
@@ -75,7 +74,10 @@ export default function KeybindingSettings({ onClose, embedded }: Props) {
       alt: e.altKey || undefined,
       meta: e.metaKey || undefined,
     };
-    updateBinding(action, [desc]);
+    // 他 OS 専用の既定キーは残し、この OS で効くキーだけを置き換える。
+    const current = bindings.find((b) => b.action === action);
+    const otherPlatformKeys = current ? current.keys.filter((k) => !keyAppliesToPlatform(k)) : [];
+    updateBinding(action, [...otherPlatformKeys, desc]);
     setEditing(null);
   };
 
@@ -176,6 +178,7 @@ export default function KeybindingSettings({ onClose, embedded }: Props) {
                       outline: "none",
                     }}
                     tabIndex={0}
+                    {...{ [KEY_CAPTURE_ATTR]: "" }}
                     autoFocus
                     onKeyDown={(e) => handleKeyCapture(b.action, e)}
                     onBlur={() => setEditing(null)}
@@ -184,7 +187,7 @@ export default function KeybindingSettings({ onClose, embedded }: Props) {
                   </div>
                 ) : (
                   <div className="flex flex-wrap gap-1">
-                    {b.keys.map((k, i) => (
+                    {activeKeys(b).map((k, i) => (
                       <span
                         key={i}
                         className="px-1.5 py-0.5 rounded font-mono"
@@ -197,7 +200,7 @@ export default function KeybindingSettings({ onClose, embedded }: Props) {
                         {keyLabel(k)}
                       </span>
                     ))}
-                    {b.keys.length === 0 && (
+                    {activeKeys(b).length === 0 && (
                       <span style={{ color: "var(--kf-text-muted)" }}>{t("keybindings.notSet")}</span>
                     )}
                   </div>

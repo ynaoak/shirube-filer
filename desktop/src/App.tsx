@@ -10,6 +10,7 @@ import { RuleProvider } from "./store/ruleStore";
 import { SyncProvider_ } from "./store/syncStore";
 import { checkForUpdateSilently } from "./lib/updater";
 import { showToast } from "./lib/toast";
+import { useThumbnailCachePruner } from "./hooks/useThumbnailCachePruner";
 import i18n from "./i18n";
 
 /**
@@ -75,6 +76,8 @@ function useStartupUpdateCheck() {
 export default function App() {
   useNativeBodyClasses();
   useStartupUpdateCheck();
+  // 切り離したタブのウィンドウ（main-*）ごとに走らせない
+  useThumbnailCachePruner(getCurrentWindow().label === "main");
   return (
     <ThemeProvider>
       <TagProvider>

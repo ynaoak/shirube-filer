@@ -378,6 +378,15 @@ textarea:focus-visible {
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--kf-accent) 25%, transparent);
 }
 
+/* フォーカスしても枠色・リングを変えない入力欄（Git パネルのコミットメッセージ欄・スタッシュメッセージ欄）。
+ * 上の共通ルールが border-color を !important で上書きするため、こちらも !important で戻す。 */
+.kf-no-focus-ring:focus,
+.kf-no-focus-ring:focus-visible {
+  outline: none !important;
+  box-shadow: none !important;
+  border-color: var(--kf-border) !important;
+}
+
 /* ── Native-feel transitions ─────────────────────────────────────────
  * OS ネイティブの hover/active トランジションは 100-180ms。
  * グローバルではなく頻出インタラクションだけ揃える。
@@ -415,12 +424,67 @@ textarea:focus-visible {
   margin-top: 1px;
   margin-bottom: 1px;
 }
-.kf-menu-item:not(:disabled):hover {
+.kf-menu-item:focus {
+  outline: none;
+}
+.kf-menu-item:not(:disabled):hover,
+.kf-menu-item:not(:disabled):focus-visible {
   background-color: color-mix(in srgb, var(--kf-accent) 18%, transparent);
   color: var(--kf-text-primary);
 }
 .kf-menu-item:not(:disabled):active {
   background-color: color-mix(in srgb, var(--kf-accent) 32%, transparent);
+}
+
+/* ── アクティビティバー（左サイドメニュー）のボタン ─────────────────
+ * アイコンの下に英語の短いラベルを出し、役割がアイコンだけでも分かるようにする。
+ * 選択中は「アクセント色の淡い背景 + アクセント色のアイコン（塗り）」で示す。
+ * 背景面と塗り形状の両方が変わるので、色覚に頼らずひと目で分かる。 */
+.kf-activity-btn {
+  width: 56px;
+  height: 42px;
+  gap: 2px;
+  margin: 1px 0;
+  border-radius: 6px;
+  color: var(--kf-text-muted);
+  background-color: transparent;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+.kf-activity-btn:hover {
+  background-color: var(--kf-bg-tertiary);
+  color: var(--kf-text-primary);
+}
+.kf-activity-btn:focus { outline: none; }
+.kf-activity-btn:focus-visible {
+  outline: 2px solid var(--kf-accent);
+  outline-offset: -2px;
+}
+.kf-activity-btn[data-active="true"] {
+  background-color: color-mix(in srgb, var(--kf-accent) 20%, transparent);
+  color: var(--kf-accent);
+}
+.kf-activity-btn[data-active="true"]:hover {
+  background-color: color-mix(in srgb, var(--kf-accent) 28%, transparent);
+}
+.kf-activity-btn[data-active="true"] .material-symbols-rounded {
+  font-variation-settings: "FILL" 1;
+}
+/* 低い画面ではバーが縦スクロールする。スクロールバーは幅を食うので隠す */
+.kf-scrollbar-none { scrollbar-width: none; }
+.kf-scrollbar-none::-webkit-scrollbar { display: none; }
+/* アイコン下の英語ラベル。バー幅（60px）に収まるよう小さめにし、はみ出しは省略 */
+.kf-activity-label {
+  max-width: 54px;
+  font-size: 9px;
+  line-height: 1;
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: none;
+}
+.kf-activity-btn[data-active="true"] .kf-activity-label {
+  font-weight: 600;
 }
 
 /* ── ダイアログフッター用の小型ボタン ─────────────────────────────────
@@ -886,8 +950,8 @@ body,
   border-radius: 4px;
 }
 
-/* テキスト入力（検索・パス）。Fluent の TextBox は角丸＋下端だけ濃い線で、
- * フォーカスするとその線がアクセント色になる。この下線が Win11 らしさを出す。 */
+/* テキスト入力（検索・パス）。Fluent の TextBox は角丸＋下端だけ濃い線。
+ * フォーカス時に下線をアクセント色・太線にする演出は付けない（通常時と同じ下線のまま）。 */
 [data-ui-style="win11"] input[type="text"],
 [data-ui-style="win11"] input:not([type]),
 [data-ui-style="win11"] input[type="search"] {
@@ -897,7 +961,8 @@ body,
 [data-ui-style="win11"] input[type="text"]:focus,
 [data-ui-style="win11"] input:not([type]):focus,
 [data-ui-style="win11"] input[type="search"]:focus {
-  border-bottom: 2px solid var(--kf-accent);
+  /* 共通の :focus-visible が border-color をアクセント色にするため、下線だけ通常色に戻す */
+  border-bottom-color: color-mix(in srgb, var(--kf-text-muted) 55%, var(--kf-border)) !important;
   outline: none;
 }
 

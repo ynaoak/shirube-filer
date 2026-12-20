@@ -54,10 +54,10 @@ pnpm tauri build    # インストーラ生成（desktop/src-tauri/target/releas
 | パス | 内容 |
 | --- | --- |
 | `desktop/` | アプリ本体（`src/` フロントエンド・`src-tauri/` Rust・`addons/` アドオン・`e2e/` テスト） |
-| `.github/` | リリースビルド（`workflows/release.yml`） |
+| `.github/` | CI（`workflows/ci.yml`）、リリースビルド（`workflows/release.yml`）、開発リポジトリからの同期（`workflows/sync-from-dev.yml`） |
 
 ## このリポジトリについて
 
 開発は非公開リポジトリで行い、リリースごとにソースをこのリポジトリへ反映しています。
-リリースのビルドはこのリポジトリの GitHub Actions（`.github/workflows/release.yml`）で行われます。
+リリースの同期（`sync-from-dev.yml`）とビルド（`release.yml`）はこのリポジトリの GitHub Actions で行われます。
 不具合報告・要望は [Issues](https://github.com/ynaoak/shirube-filer/issues) へお願いします。

@@ -81,10 +81,12 @@ test.describe("view zoom", () => {
     await openDir(page);
     expect(await currentView(page)).toBe("details");
 
-    for (const expected of ["compact", "grid-small", "grid-large"] as const) {
+    for (const expected of ["compact", "grid-small"] as const) {
       await page.keyboard.press("Control+=");
       await expect.poll(() => currentView(page)).toBe(expected);
     }
+    // サムネイルは 48 → 256 の7段。残りを押し切ると最大サイズ。
+    for (let i = 0; i < 6; i++) await page.keyboard.press("Control+=");
 
     // 端では回り込まない（詳細表示へ一気に飛ばない）。
     await page.keyboard.press("Control+=");
@@ -93,10 +95,12 @@ test.describe("view zoom", () => {
 
   test("Ctrl+minus steps back down and stops at details", async ({ page }) => {
     await openDir(page);
-    for (let i = 0; i < 3; i++) await page.keyboard.press("Control+=");
+    for (let i = 0; i < 8; i++) await page.keyboard.press("Control+=");
     await expect.poll(() => currentView(page)).toBe("grid-large");
 
-    for (const expected of ["grid-small", "compact", "details"] as const) {
+    for (let i = 0; i < 6; i++) await page.keyboard.press("Control+-");
+    await expect.poll(() => currentView(page)).toBe("grid-small");
+    for (const expected of ["compact", "details"] as const) {
       await page.keyboard.press("Control+-");
       await expect.poll(() => currentView(page)).toBe(expected);
     }
@@ -120,6 +124,41 @@ test.describe("view zoom", () => {
     await page.keyboard.down("Control");
     await page.mouse.wheel(0, 120);
     await page.keyboard.up("Control");
+    await expect.poll(() => currentView(page)).toBe("details");
+  });
+
+  test("Shift+wheel switches only the view mode (details / compact / grid)", async ({ page }) => {
+    await openDir(page);
+    await list(page).hover({ position: { x: 300, y: 400 } });
+
+    for (const expected of ["compact", "grid-small"] as const) {
+      await page.keyboard.down("Shift");
+      await page.mouse.wheel(0, -120);
+      await page.keyboard.up("Shift");
+      await expect.poll(() => currentView(page)).toBe(expected);
+      await page.waitForTimeout(300); // 別ジェスチャとして扱わせる
+    }
+    // 端では止まる。
+    await page.keyboard.down("Shift");
+    await page.mouse.wheel(0, -120);
+    await page.keyboard.up("Shift");
+    await page.waitForTimeout(300);
+    expect(await currentView(page)).toBe("grid-small");
+
+    // macOS では Shift+ホイールが横スクロール（deltaX）として届く。
+    await page.keyboard.down("Shift");
+    await page.mouse.wheel(120, 0);
+    await page.keyboard.up("Shift");
+    await expect.poll(() => currentView(page)).toBe("compact");
+  });
+
+  test("Ctrl+Shift+1/2/3 picks the view mode directly", async ({ page }) => {
+    await openDir(page);
+    await page.keyboard.press("Control+Shift+Digit3");
+    await expect.poll(() => currentView(page)).toBe("grid-small");
+    await page.keyboard.press("Control+Shift+Digit2");
+    await expect.poll(() => currentView(page)).toBe("compact");
+    await page.keyboard.press("Control+Shift+Digit1");
     await expect.poll(() => currentView(page)).toBe("details");
   });
 

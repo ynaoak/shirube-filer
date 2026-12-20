@@ -66,6 +66,7 @@ function ActivityBtn({
   icon,
   iconNode,
   title,
+  label,
   active,
   onClick,
   children,
@@ -75,6 +76,8 @@ function ActivityBtn({
   /** 自作 SVG など任意のアイコン要素（icon より優先） */
   iconNode?: React.ReactNode;
   title: string;
+  /** アイコン下に出す短い英語ラベル（役割がアイコンだけで伝わらないため） */
+  label: string;
   active?: boolean;
   onClick: () => void;
   children?: React.ReactNode;
@@ -83,38 +86,13 @@ function ActivityBtn({
     <button
       onClick={onClick}
       title={title}
-      className="relative flex items-center justify-center rounded transition-colors"
-      style={{
-        width: 36,
-        height: 36,
-        // 非アクティブ: 通常色 / アクティブ: アクセント色（ネイティブの選択強調）
-        color: active ? "var(--kf-text-primary)" : "var(--kf-text-muted)",
-        // 背景はホバー時のみ。アクティブ強調は左の縦バーで表現する（VSCode 風）。
-        backgroundColor: "transparent",
-      }}
-      onMouseEnter={(e) => {
-        (e.currentTarget as HTMLElement).style.backgroundColor = "var(--kf-bg-tertiary)";
-      }}
-      onMouseLeave={(e) => {
-        (e.currentTarget as HTMLElement).style.backgroundColor = "transparent";
-      }}
+      aria-label={title}
+      aria-pressed={active === undefined ? undefined : active}
+      data-active={active ? "true" : undefined}
+      className="kf-activity-btn relative flex flex-col items-center justify-center"
     >
-      {/* アクティブインジケータ（左縦バー） */}
-      {active && (
-        <span
-          aria-hidden
-          style={{
-            position: "absolute",
-            left: -4,
-            top: 4,
-            bottom: 4,
-            width: 2,
-            borderRadius: 2,
-            backgroundColor: "var(--kf-accent)",
-          }}
-        />
-      )}
       {iconNode ?? <Icon name={icon ?? ""} size={18} />}
+      <span className="kf-activity-label">{label}</span>
       {children}
     </button>
   );
@@ -163,9 +141,9 @@ export default function ActivityBar({
 
   return (
     <div
-      className="flex-shrink-0 flex flex-col items-center py-1 border-r"
+      className="flex-shrink-0 flex flex-col items-center py-1 border-r overflow-y-auto overflow-x-hidden kf-scrollbar-none"
       style={{
-        width: 44,
+        width: 60,
         backgroundColor: "var(--kf-bg-secondary)",
         borderColor: "var(--kf-border)",
       }}
@@ -174,18 +152,21 @@ export default function ActivityBar({
       <ActivityBtn
         icon="account_tree"
         title={t("toolbar.fileTree")}
+        label="Tree"
         active={isLeftTab("tree")}
         onClick={() => onSelectLeftTab("tree")}
       />
       <ActivityBtn
         icon="storage"
         title={t("toolbar.drive")}
+        label="Drives"
         active={isLeftTab("home")}
         onClick={() => onSelectLeftTab("home")}
       />
       <ActivityBtn
         icon="star"
         title={t("toolbar.bookmark")}
+        label="Bookmarks"
         active={isLeftTab("bookmark")}
         onClick={() => onSelectLeftTab("bookmark")}
       />
@@ -196,12 +177,14 @@ export default function ActivityBar({
       <ActivityBtn
         icon="travel_explore"
         title={t("activityBar.indexSearch")}
+        label="Index"
         active={showIndexPanel}
         onClick={onToggleIndexPanel}
       />
       <ActivityBtn
         icon="manage_search"
         title={t("toolbar.fileSearch")}
+        label="Search"
         active={showGrepPanel}
         onClick={onToggleGrepPanel}
       />
@@ -211,18 +194,21 @@ export default function ActivityBar({
       <ActivityBtn
         icon="sell"
         title={t("activityBar.tags")}
+        label="Tags"
         active={showTagPanel}
         onClick={onToggleTagPanel}
       />
       <ActivityBtn
         icon="bolt"
         title={t("activityBar.rules")}
+        label="Rules"
         active={showRulePanel}
         onClick={onToggleRulePanel}
       />
       <ActivityBtn
         icon="cloud"
         title={t("activityBar.cloudSync")}
+        label="Sync"
         active={showSyncPanel}
         onClick={onToggleSyncPanel}
       />
@@ -232,24 +218,28 @@ export default function ActivityBar({
       <ActivityBtn
         iconNode={<GitIcon size={18} />}
         title="Git"
+        label="Git"
         active={showGitPanel}
         onClick={onToggleGitPanel}
       />
       <ActivityBtn
         icon="play_circle"
         title={t("activityBar.tasks")}
+        label="Tasks"
         active={showTaskPanel}
         onClick={onToggleTaskPanel}
       />
       <ActivityBtn
         icon="difference"
         title={t("toolbar.folderCompare")}
+        label="Compare"
         active={showFolderCompare}
         onClick={onToggleFolderCompare}
       />
       <ActivityBtn
         icon="queue"
         title={t("toolbar.queue")}
+        label="Queue"
         active={showQueuePanel}
         onClick={onToggleQueuePanel}
       >
@@ -265,6 +255,7 @@ export default function ActivityBar({
             key={id}
             icon="extension"
             title={info.meta.description}
+            label={info.meta.name}
             active={openAddonId === id}
             onClick={() => onToggleAddon(id)}
           />
@@ -275,7 +266,12 @@ export default function ActivityBar({
       <div className="flex-1" />
 
       {/* ユーティリティ */}
-      <ActivityBtn icon="settings" title={t("toolbar.settings")} onClick={onOpenSettings} />
+      <ActivityBtn
+        icon="settings"
+        title={t("toolbar.settings")}
+        label="Settings"
+        onClick={onOpenSettings}
+      />
     </div>
   );
 }

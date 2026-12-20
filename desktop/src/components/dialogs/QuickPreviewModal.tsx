@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { invoke } from "@tauri-apps/api/core";
 import { convertFileSrc } from "@tauri-apps/api/core";
@@ -73,6 +73,7 @@ export default function QuickPreviewModal({ path: initialPath, siblings, onClose
   const [error, setError] = useState<string | null>(null);
   const [exifData, setExifData] = useState<ExifData | null>(null);
   const [showExif, setShowExif] = useState(false);
+  const contentRef = useRef<HTMLDivElement>(null);
 
   const fileName = currentPath.split(/[\\/]/).pop() ?? "";
   const extRaw = currentPath.split(".").pop()?.toLowerCase() ?? "";
@@ -165,16 +166,43 @@ export default function QuickPreviewModal({ path: initialPath, siblings, onClose
   const goNext = () => { if (currentIdx < siblings.length - 1) setCurrentPath(siblings[currentIdx + 1]); };
 
   // Keyboard handler
+  // フォーカスはファイル一覧に残したまま（Space トグルのため）なので、document の
+  // capture で先に受けて stopPropagation し、背後の一覧が反応しないようにする。
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
       // 独立ウィンドウでは Space での即閉じは行わない（スクロールと衝突するため）
-      if (e.key === "Escape" || (!standalone && e.key === " ")) { e.preventDefault(); onClose(); }
-      else if (e.key === "ArrowLeft") { e.preventDefault(); goPrev(); }
-      else if (e.key === "ArrowRight") { e.preventDefault(); goNext(); }
+      if (e.key === "Escape" || (!standalone && e.key === " " && !e.ctrlKey && !e.metaKey && !e.altKey)) {
+        e.preventDefault(); e.stopPropagation(); onClose();
+        return;
+      }
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      if (e.key === "ArrowLeft") { e.preventDefault(); e.stopPropagation(); goPrev(); }
+      else if (e.key === "ArrowRight") { e.preventDefault(); e.stopPropagation(); goNext(); }
+      else if (["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End"].includes(e.key)) {
+        // 背後のファイル一覧の選択が動かないよう常に止める
+        e.stopPropagation();
+        // 動画・音声・PDF のネイティブコントロールにフォーカスがある場合は既定動作に任せる。
+        // なお PDF は Chromium 標準ビューア（<object>）で描画されており、ページ側から
+        // キーイベントを転送できない。そのため PDF 内をクリックしていない限り矢印キーは
+        // 握りつぶすだけでスクロールしない（既知の制限）。<object> への自動フォーカスは
+        // Esc/Space を奪うため行わない。
+        if ((e.target as Element | null)?.closest?.("video, audio, object")) return;
+        e.preventDefault();
+        const el = contentRef.current;
+        if (!el) return;
+        switch (e.key) {
+          case "ArrowUp": el.scrollBy({ top: -40, behavior: "auto" }); break;
+          case "ArrowDown": el.scrollBy({ top: 40, behavior: "auto" }); break;
+          case "PageUp": el.scrollBy({ top: -el.clientHeight * 0.9, behavior: "auto" }); break;
+          case "PageDown": el.scrollBy({ top: el.clientHeight * 0.9, behavior: "auto" }); break;
+          case "Home": el.scrollTo({ top: 0, behavior: "auto" }); break;
+          case "End": el.scrollTo({ top: el.scrollHeight, behavior: "auto" }); break;
+        }
+      }
     };
-    window.addEventListener("keydown", handler);
-    return () => window.removeEventListener("keydown", handler);
-  }, [currentIdx, siblings, onClose]);
+    document.addEventListener("keydown", handler, true);
+    return () => document.removeEventListener("keydown", handler, true);
+  }, [currentIdx, siblings, onClose, standalone]);
 
   return (
     <div
@@ -260,7 +288,7 @@ export default function QuickPreviewModal({ path: initialPath, siblings, onClose
         </div>
 
         {/* コンテンツ */}
-        <div className="flex-1 overflow-auto" style={{ position: "relative" }}>
+        <div ref={contentRef} className="flex-1 overflow-auto" style={{ position: "relative" }}>
           {loading && (
             <div className="flex items-center justify-center h-full" style={{ color: "var(--kf-text-muted)", fontSize: 13 }}>
               {t("common.loading")}

@@ -149,6 +149,32 @@ export function installDemoMock(): void {
           return { size: entry?.size ?? 0 };
         }
 
+        // ── サムネイル（グリッド表示のデモ用） ──────────────────────
+        // 実画像は無いので、パスから色を決めたグラデーションの SVG を「キャッシュ画像」として返す。
+        case "get_thumbnail":
+          return demoPhoto((args?.path as string) ?? "");
+        case "get_folder_preview": {
+          // Rust 側（folder_preview_commands.rs）と同じ選び方: 名前順で先頭から最大 3 枚の画像が代表、
+          // 残りからファイル優先で最大 4 件。
+          const path = (args?.path as string) ?? "";
+          const children = [...(fs.get(path) ?? [])]
+            .filter((e) => args?.includeHidden || !e.isHidden)
+            .sort((a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase()));
+          const coverEntries = children
+            .filter((e) => !e.isDir && DEMO_THUMB_EXTS.has((e.extension ?? "").toLowerCase()))
+            .slice(0, 3);
+          const rest = children.filter((e) => !coverEntries.includes(e));
+          const items = [...rest.filter((e) => !e.isDir), ...rest.filter((e) => e.isDir)]
+            .slice(0, 4)
+            .map((e) => ({ name: e.name, isDir: e.isDir, extension: e.extension }));
+          return {
+            covers: coverEntries.map((e) => ({ path: e.path, modified: e.modified })),
+            items,
+            total: children.length,
+            truncated: false,
+          };
+        }
+
         // ── Git（Git パネルのデモ表示用） ────────────────────────────
         case "git_repo_status":
           return GIT_STATUS;
@@ -261,4 +287,21 @@ export function installDemoMock(): void {
       /* demo: no-op */
     },
   };
+}
+
+const DEMO_THUMB_EXTS = new Set(["jpg", "jpeg", "png", "gif", "webp", "bmp", "tiff", "tif", "ico"]);
+
+/** デモ用の「写真」: パスから色相を決めた空と地面のグラデーション SVG（data URI）。 */
+function demoPhoto(path: string): string {
+  let h = 0;
+  for (const ch of path) h = (h * 31 + ch.charCodeAt(0)) % 360;
+  const svg =
+    `<svg xmlns="http://www.w3.org/2000/svg" width="256" height="192" viewBox="0 0 256 192">` +
+    `<defs><linearGradient id="s" x1="0" y1="0" x2="0" y2="1">` +
+    `<stop offset="0" stop-color="hsl(${h},70%,72%)"/><stop offset="1" stop-color="hsl(${(h + 40) % 360},60%,88%)"/></linearGradient></defs>` +
+    `<rect width="256" height="192" fill="url(#s)"/>` +
+    `<circle cx="190" cy="56" r="22" fill="hsl(${(h + 180) % 360},80%,92%)"/>` +
+    `<path d="M0 150 L70 90 L120 135 L170 100 L256 160 L256 192 L0 192Z" fill="hsl(${(h + 120) % 360},35%,38%)"/>` +
+    `</svg>`;
+  return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
 }

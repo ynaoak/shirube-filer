@@ -41,6 +41,7 @@ mod shell_context_menu;
 mod icon_commands;
 mod mtp_commands;
 mod thumbnail_commands;
+mod folder_preview_commands;
 mod task_commands;
 mod window_commands;
 
@@ -106,7 +107,8 @@ use settings_commands::{load_ui_settings, save_ui_settings, get_ui_settings_path
 use shell_context_menu::show_shell_context_menu;
 use icon_commands::{get_embedded_icon, get_file_type_icon};
 use mtp_commands::{mtp_list_devices, mtp_download};
-use thumbnail_commands::{get_thumbnail, get_thumbnail_cache_size, clear_thumbnail_cache};
+use folder_preview_commands::get_folder_preview;
+use thumbnail_commands::{get_thumbnail, get_thumbnail_cache_size, clear_thumbnail_cache, prune_thumbnail_cache, refresh_thumbnails};
 use window_commands::{set_title_bar_color, get_os_accent_color, get_platform, window_at_cursor, stash_tearoff, take_tearoff, TearoffStash};
 
 #[cfg(not(feature = "mas"))]
@@ -628,8 +630,11 @@ pub fn run() {
             secret_delete,
             get_exif_data,
             get_thumbnail,
+            get_folder_preview,
             get_thumbnail_cache_size,
             clear_thumbnail_cache,
+            prune_thumbnail_cache,
+            refresh_thumbnails,
             webdav_list_dir,
             webdav_download,
             webdav_upload,

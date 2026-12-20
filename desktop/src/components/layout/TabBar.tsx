@@ -400,7 +400,7 @@ export default function TabBar({
           style={{ left: tabMenuPos.x, top: tabMenuPos.y, color: "var(--kf-text-primary)" }}
         >
           <button
-            className="kf-menu-item flex items-center gap-2 w-full px-2.5 mx-1 text-left"
+            className="kf-menu-item flex items-center gap-2 w-[calc(100%-0.5rem)] px-2.5 mx-1 text-left"
             onClick={() => {
               dispatch({ type: "TOGGLE_PIN_TAB", paneId: pane.id, tabId: tabMenu.tab.id });
               setTabMenu(null);
@@ -410,7 +410,7 @@ export default function TabBar({
             {tabMenu.tab.pinned ? t("tabBar.unpinTab") : t("tabBar.pinTab")}
           </button>
           <button
-            className="kf-menu-item flex items-center gap-2 w-full px-2.5 mx-1 text-left"
+            className="kf-menu-item flex items-center gap-2 w-[calc(100%-0.5rem)] px-2.5 mx-1 text-left"
             onClick={() => {
               onCloneTab(tabMenu.tab);
               setTabMenu(null);
@@ -426,7 +426,7 @@ export default function TabBar({
               <>
                 {idx > 0 && (
                   <button
-                    className="kf-menu-item flex items-center gap-2 w-full px-2.5 mx-1 text-left"
+                    className="kf-menu-item flex items-center gap-2 w-[calc(100%-0.5rem)] px-2.5 mx-1 text-left"
                     onClick={() => {
                       dispatch({
                         type: "REORDER_TAB",
@@ -443,7 +443,7 @@ export default function TabBar({
                 )}
                 {idx < pane.tabs.length - 1 && (
                   <button
-                    className="kf-menu-item flex items-center gap-2 w-full px-2.5 mx-1 text-left"
+                    className="kf-menu-item flex items-center gap-2 w-[calc(100%-0.5rem)] px-2.5 mx-1 text-left"
                     onClick={() => {
                       dispatch({
                         type: "REORDER_TAB",
@@ -463,7 +463,7 @@ export default function TabBar({
           })()}
           {!tabMenu.tab.pinned && (
             <button
-              className="kf-menu-item flex items-center gap-2 w-full px-2.5 mx-1 text-left"
+              className="kf-menu-item flex items-center gap-2 w-[calc(100%-0.5rem)] px-2.5 mx-1 text-left"
               style={{ color: "var(--kf-error)" }}
               onClick={() => {
                 dispatch({ type: "CLOSE_TAB", paneId: pane.id, tabId: tabMenu.tab.id });
