@@ -12,6 +12,9 @@ pub struct KeyDescriptor {
     pub alt: bool,
     #[serde(default)]
     pub meta: bool,
+    /// 有効にする OS（"mac" / "nonMac"）。未指定なら全 OS。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub platform: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

@@ -266,7 +266,7 @@ pub fn get_parent_dir(path: String) -> Option<String> {
 }
 
 /// Determine whether a directory entry should be considered hidden.
-fn is_hidden_entry(name: &str, entry: &std::fs::DirEntry) -> bool {
+pub(crate) fn is_hidden_entry(name: &str, entry: &std::fs::DirEntry) -> bool {
     // Unix: any file whose name starts with '.'
     #[cfg(not(windows))]
     {

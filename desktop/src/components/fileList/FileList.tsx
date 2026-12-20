@@ -33,12 +33,13 @@ import {
 } from "../../lib/archive";
 import { canOrganizeLocally } from "../../lib/organizeLocal";
 import { showToast } from "../../lib/toast";
+import { canThumbnail, invalidateThumbnails } from "../../lib/thumbnail";
 import DiskTreemap from "../viewers/DiskTreemap";
 import Icon from "../common/Icon";
 import { useStatus } from "../../store/statusStore";
 import { useCompare } from "../../store/compareStore";
 import { useUndo } from "../../store/undoStore";
-import { CustomMenuItem, SortKey } from "../../types/fileListTypes";
+import { CustomMenuItem, SortKey, ViewMode } from "../../types/fileListTypes";
 import { useFileFilter, COLOR_LABEL_COLORS, PRESET_EXTS, GrepMatch } from "../../hooks/useFileFilter";
 import { APP_EVENTS } from "../../lib/appEvents";
 import { peekPendingReveal, clearPendingReveal } from "../../lib/pendingReveal";
@@ -51,6 +52,8 @@ import {
 } from "../../lib/nativeFileDrag";
 import { useOperationQueue } from "../../store/operationQueueStore";
 import { useUiSettings } from "../../store/uiSettingsStore";
+import FolderThumbnail from "./FolderThumbnail";
+import { canFolderPreview } from "../../lib/folderPreview";
 import { useClipboard } from "../../store/clipboardStore";
 import { useKeybindings, shortcutLabelFor, isMacPlatform } from "../../store/keybindingStore";
 import { useColorLabels } from "../../store/colorLabelStore";
@@ -71,7 +74,7 @@ import { useDirEntries } from "./useDirEntries";
 import FileListHomeView from "./FileListHomeView";
 import { useDialogState } from "./useDialogState";
 import { useViewSettings } from "./useViewSettings";
-import { stepView } from "./viewZoom";
+import { createWheelStepper, normalizeWheelDelta, stepMode, stepView, type GridItemSize } from "./viewZoom";
 import { useTableColumns } from "./useTableColumns";
 import { useCreation } from "./useCreation";
 import FileListFilterPanel from "./FileListFilterPanel";
@@ -94,6 +97,9 @@ const OPEN_IN_FILE_MANAGER_KEY = isMacPlatform()
     : "fileList.openCurrentInFileManagerLinux";
 
 // URL 形式のスキーム（sftp:// 等）を持つ仮想パスはローカルのファイルマネージャーでは開けない。
+/** サムネイル表示タイルの片側の内側余白（p-1.5 = 6px）＋枠線 1px。 */
+const GRID_TILE_INSET = 7;
+
 const URL_SCHEME_RE = /^[a-z][a-z0-9+.-]*:\/\//i;
 
 export default function FileList({ paneId, tab, onSelectFile }: Props) {
@@ -103,7 +109,7 @@ export default function FileList({ paneId, tab, onSelectFile }: Props) {
   const { enabled: compareEnabled, registerEntries, paneEntries } = useCompare();
   const { push: pushUndo } = useUndo();
   const { enqueue } = useOperationQueue();
-  const [{ showColumnDividers, showRowDividers, autoCalcDirSizes, fileAssociations, previewExtConfig, iconSet, terminalShell, externalTerminal }, setUiSettings] = useUiSettings();
+  const [{ showHiddenFiles, folderThumbnails, showColumnDividers, showRowDividers, autoCalcDirSizes, fileAssociations, previewExtConfig, iconSet, terminalShell, externalTerminal }, setUiSettings] = useUiSettings();
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [focusedIndex, setFocusedIndex] = useState(0);
   const [renamingPath, setRenamingPath] = useState<string | null>(null);
@@ -133,18 +139,31 @@ export default function FileList({ paneId, tab, onSelectFile }: Props) {
   gridItemSizeRef.current = gridItemSize;
 
   /**
-   * 表示形式を密度の梯子で一段動かす（Ctrl + ホイール / Ctrl + "+" "-"）。
-   * 詳細 → 一覧 → サムネイル小 → サムネイル大 の順。
+   * 表示形式とサムネイルサイズを反映して localStorage へ保存する唯一の経路。
+   * ホイール・ショートカットのどれから変えても保存漏れが出ないよう、ここに集約する。
+   */
+  const applyView = useCallback((mode: ViewMode, gridSize?: GridItemSize) => {
+    setViewMode(mode);
+    localStorage.setItem(`kf-view-mode-${tab.id}`, mode);
+    if (gridSize !== undefined) {
+      setGridItemSize(gridSize);
+      localStorage.setItem(`kf-grid-size-${tab.id}`, String(gridSize));
+    }
+  }, [setViewMode, setGridItemSize, tab.id]);
+
+  /**
+   * 表示形式を密度の梯子で一段動かす（Ctrl/⌘ + ホイール・ピンチ / Ctrl + "+" "-"）。
+   * 詳細 → 一覧 → サムネイル 48 → … → 256 の順。
    */
   const stepViewMode = useCallback((direction: 1 | -1) => {
     const next = stepView(viewModeRef.current, gridItemSizeRef.current, direction);
-    setViewMode(next.mode);
-    localStorage.setItem(`kf-view-mode-${tab.id}`, next.mode);
-    if (next.gridSize !== undefined) {
-      setGridItemSize(next.gridSize);
-      localStorage.setItem(`kf-grid-size-${tab.id}`, String(next.gridSize));
-    }
-  }, [setViewMode, setGridItemSize, tab.id]);
+    applyView(next.mode, next.gridSize);
+  }, [applyView]);
+
+  /** Shift + ホイール: 詳細 ↔ 一覧 ↔ サムネイルの3段だけを動かす（サイズは据え置き）。 */
+  const stepModeOnly = useCallback((direction: 1 | -1) => {
+    applyView(stepMode(viewModeRef.current, direction));
+  }, [applyView]);
 
   const { colWidths, visibleCols, setVisibleCols, headerMenuPos, setHeaderMenuPos, headerMenuRef, startColResize } = useTableColumns({ tabId: tab.id });
 
@@ -177,6 +196,8 @@ export default function FileList({ paneId, tab, onSelectFile }: Props) {
   const [rubberBand, setRubberBand] = useState<{ x1: number; y1: number; x2: number; y2: number } | null>(null);
   const rubberBandStartRef = useRef<{ x: number; y: number; containerRect: DOMRect } | null>(null);
   const gridContainerRef = useRef<HTMLDivElement | null>(null);
+  // グリッド（サムネイル／一覧）表示のリストボックス。列数の取得とスクロール追従に使う。
+  const gridListRef = useRef<HTMLDivElement | null>(null);
   // グリッドのスクロール親（サムネイルの IntersectionObserver の root）。
   // 初回描画で null にならないよう state でも保持する。
   const [gridScrollEl, setGridScrollEl] = useState<HTMLDivElement | null>(null);
@@ -190,25 +211,35 @@ export default function FileList({ paneId, tab, onSelectFile }: Props) {
   const listContainerRef = useRef<HTMLDivElement>(null);
 
   /**
-   * Ctrl + ホイールで表示形式を一段ずつ動かす。
+   * Ctrl/⌘ + ホイール（ピンチも ctrlKey 付きのホイールで届く）で密度の梯子を、
+   * Shift + ホイールで表示モードだけを一段ずつ動かす。
    *
    * React の onWheel ではなくネイティブリスナーを直に張るのは、preventDefault
-   * が要るため。付けないと WebView 側の既定動作（ページ全体の拡大縮小）が
-   * 走ってしまい、アプリの UI ごと拡大される。
+   * が要るため。付けないと WebView 側の既定動作（ページ全体の拡大縮小や横スクロール）が
+   * 走ってしまう。トラックパッドは細かい delta を連続で出すので、ステッパで溜めて
+   * 一定量ごとに一段にする。Ctrl と Shift で溜め量を混ぜないよう別インスタンスにする。
    */
   useEffect(() => {
     const el = listContainerRef.current;
     if (!el) return;
+    const ctrlStepper = createWheelStepper();
+    const shiftStepper = createWheelStepper();
     const onWheel = (e: WheelEvent) => {
-      if (!e.ctrlKey && !e.metaKey) return;
-      if (e.deltaY === 0) return;
+      // Ctrl と Shift が両方押されているときは Ctrl（梯子）を優先する。
+      const isCtrl = e.ctrlKey || e.metaKey;
+      const isShift = !isCtrl && e.shiftKey && !e.altKey;
+      if (!isCtrl && !isShift) return;
       e.preventDefault();
-      // 上へ回す（deltaY < 0）と拡大方向。
-      stepViewMode(e.deltaY < 0 ? 1 : -1);
+      const delta = normalizeWheelDelta(e, el.clientHeight || 800);
+      const dir = (isCtrl ? ctrlStepper : shiftStepper)(delta, performance.now());
+      if (dir === 0) return;
+      // 上へ回す（delta < 0）と拡大方向。ステッパ側で向きは変換済み。
+      if (isCtrl) stepViewMode(dir);
+      else stepModeOnly(dir);
     };
     el.addEventListener("wheel", onWheel, { passive: false });
     return () => el.removeEventListener("wheel", onWheel);
-  }, [stepViewMode]);
+  }, [stepViewMode, stepModeOnly]);
 
   const scrollParentRef = useRef<HTMLDivElement>(null);
   const isCommittingRenameRef = useRef(false);
@@ -409,7 +440,13 @@ export default function FileList({ paneId, tab, onSelectFile }: Props) {
 
   useEffect(() => {
     if (focusedIndex >= 0 && focusedIndex < displayEntries.length) {
-      virtualizer.scrollToIndex(focusedIndex, { align: "auto" });
+      if (viewMode !== "details") {
+        // グリッド表示は仮想化していないので、タイルを直接スクロールで見える位置へ。
+        const tile = gridListRef.current?.querySelectorAll<HTMLElement>("[data-grid-item]")[focusedIndex];
+        tile?.scrollIntoView({ block: "nearest" });
+      } else {
+        virtualizer.scrollToIndex(focusedIndex, { align: "auto" });
+      }
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [focusedIndex]);
@@ -1092,6 +1129,18 @@ export default function FileList({ paneId, tab, onSelectFile }: Props) {
     navigate(currentPath);
   }, [currentPath, navigate]);
 
+  // サムネイルの手動再生成: Rust 側のキャッシュを消してから、表示中のタイルに再要求させる。
+  const handleRegenerateThumbnails = useCallback(async (paths: string[]) => {
+    if (paths.length === 0) return;
+    try {
+      await invoke<number>("refresh_thumbnails", { paths });
+      invalidateThumbnails(paths);
+      showToast(t("fileList.thumbnailsRegenerated", { count: paths.length }), "success");
+    } catch (e) {
+      showToast(String(e));
+    }
+  }, [t]);
+
   const handleShowProperties = useCallback((entry: FileEntry) => {
     setPropertiesPath(entry.path);
   }, []);
@@ -1177,6 +1226,14 @@ export default function FileList({ paneId, tab, onSelectFile }: Props) {
       addBookmark(target).catch((e) => console.error("[addBookmark]", e));
     },
     onQuickJump: handleQuickJump,
+    // 計算済みスタイルの grid-template-columns は auto-fill が px の列挙に解決される。
+    getGridColumns: () => {
+      if (viewMode === "details") return 0;
+      const el = gridListRef.current;
+      if (!el) return 0;
+      const tpl = getComputedStyle(el).gridTemplateColumns;
+      return tpl && tpl !== "none" ? tpl.trim().split(/\s+/).length : 0;
+    },
     onCopyToOtherPane: compareEnabled ? async (paths) => {
       const otherEntries = Array.from(paneEntries.entries()).find(([id]) => id !== paneId)?.[1];
       if (!otherEntries || otherEntries.length === 0) return;
@@ -1552,6 +1609,20 @@ export default function FileList({ paneId, tab, onSelectFile }: Props) {
           if (e.key === "-" || e.key === "_" || e.key === "Subtract") {
             e.preventDefault();
             stepViewMode(-1);
+            return;
+          }
+        }
+        // 表示形式の直接指定: Windows/Linux は Ctrl+Shift+1/2/3、macOS は ⌘1/2/3
+        // （詳細 / 一覧 / サムネイル。サムネイルは現在のサイズを保つ）。
+        // Shift を押すと e.key が記号になるため、物理キーの e.code で判定する。
+        {
+          const m = /^(?:Digit|Numpad)([123])$/.exec(e.code);
+          const direct = m && !e.altKey && (
+            (e.ctrlKey && e.shiftKey && !e.metaKey) || (e.metaKey && !e.ctrlKey && !e.shiftKey)
+          );
+          if (m && direct) {
+            e.preventDefault();
+            applyView((["details", "compact", "grid"] as const)[Number(m[1]) - 1]);
             return;
           }
         }
@@ -2106,6 +2177,7 @@ export default function FileList({ paneId, tab, onSelectFile }: Props) {
             </div>
           ) : (
             <div
+              ref={gridListRef}
               role="listbox"
               aria-multiselectable="true"
               aria-label={t("fileList.fileListLabel", "ファイル一覧")}
@@ -2115,7 +2187,10 @@ export default function FileList({ paneId, tab, onSelectFile }: Props) {
                 // 幅で多段に詰める。サムネイル表示は従来どおり一辺で段数を決める。
                 gridTemplateColumns: isCompact
                   ? "repeat(auto-fill, minmax(200px, 1fr))"
-                  : `repeat(auto-fill, minmax(${gridItemSize}px, 1fr))`,
+                  // タイルは p-1.5（左右 6px）と 1px の枠を持つ。列幅をサムネイルの一辺
+                  // ちょうどにするとサムネイルが左右のパディングへはみ出し、選択色が
+                  // 上下にしか見えなくなるため、その分を足してアイコン全体を囲ませる。
+                  : `repeat(auto-fill, minmax(${gridItemSize + GRID_TILE_INSET * 2}px, 1fr))`,
               }}
             >
               {displayEntries.map((entry) => {
@@ -2182,6 +2257,8 @@ export default function FileList({ paneId, tab, onSelectFile }: Props) {
                     )}
                       {isImg && !entry.isDir && !isCompact ? (
                         <Thumbnail entry={entry} size={gridItemSize} isSelected={isSelected} scrollRoot={gridScrollEl} />
+                      ) : entry.isDir && !isCompact && folderThumbnails && canFolderPreview(entry) ? (
+                        <FolderThumbnail entry={entry} size={gridItemSize} isSelected={isSelected} scrollRoot={gridScrollEl} includeHidden={showHiddenFiles} />
                       ) : (
                         <FileIcon entry={entry} isSelected={isSelected} size={isCompact ? 16 : Math.round(gridItemSize * 0.42)} />
                       )}
@@ -2817,6 +2894,20 @@ export default function FileList({ paneId, tab, onSelectFile }: Props) {
                   },
                 ]
               : []),
+            // サムネイルは表示中のグリッドでしか意味が無いので、グリッド表示のときだけ出す。
+            ...(viewMode === "grid"
+              ? [
+                  {
+                    type: "item" as const,
+                    label: t("fileList.regenerateFolderThumbnails"),
+                    icon: "autorenew",
+                    action: () => {
+                      setBgMenu(null);
+                      void handleRegenerateThumbnails(entries.filter(canThumbnail).map((e) => e.path));
+                    },
+                  },
+                ]
+              : []),
             {
               type: "item",
               label: t("fileList.refreshShort"),
@@ -2873,6 +2964,23 @@ export default function FileList({ paneId, tab, onSelectFile }: Props) {
                     },
                   },
                 ]),
+            // 選択に画像（サムネイル対象）が 1 つでもあれば、それらのサムネイルを再生成できる。
+            ...(() => {
+              const thumbPaths = entries
+                .filter((e) => contextMenu.paths.includes(e.path) && canThumbnail(e))
+                .map((e) => e.path);
+              return thumbPaths.length > 0
+                ? [{
+                    type: "item" as const,
+                    label: t("fileList.regenerateThumbnails"),
+                    icon: "autorenew",
+                    action: () => {
+                      setContextMenu(null);
+                      void handleRegenerateThumbnails(thumbPaths);
+                    },
+                  }]
+                : [];
+            })(),
             ...(canOpenExternalTerminal && contextMenu.entry.isDir
               ? [
                   {

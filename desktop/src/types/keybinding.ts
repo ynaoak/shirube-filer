@@ -15,7 +15,10 @@ export type ShortcutAction =
   | "clipboard.paste"
   | "search.open"
   | "tab.new"
-  | "tab.close";
+  | "tab.close"
+  | "window.toggleMaximize"
+  | "window.maximize"
+  | "window.restore";
 
 export type KeyDescriptor = {
   key: string;
@@ -23,6 +26,10 @@ export type KeyDescriptor = {
   shift?: boolean;
   alt?: boolean;
   meta?: boolean;
+  /** このキーを有効にする OS。省略時は全 OS で有効。
+   *  meta は macOS では ⌘、Windows では Win キーとして届くため、
+   *  同じ「meta+↑」でも OS ごとに意味を分けたい既定バインドで使う。 */
+  platform?: "mac" | "nonMac";
 };
 
 export type KeyBinding = {

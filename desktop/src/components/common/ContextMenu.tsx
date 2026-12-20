@@ -33,14 +33,80 @@ type Props = {
 export default function ContextMenu({ x, y, items, onClose }: Props) {
   const ref = useRef<HTMLDivElement>(null);
 
+  // リスナーを張り直さずに最新の onClose を呼ぶための ref
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
+  // 開く直前のフォーカス要素（閉じたときにキーボード操作を継続できるよう復元する）。
+  // マウント時に 1 度だけ記録する。
+  useEffect(() => {
+    const prev = document.activeElement as HTMLElement | null;
+    return () => {
+      // メニュー内のボタンにフォーカスがあった（＝キーボード操作した）か、
+      // ボタンが消えて body に落ちた場合のみ復元する。
+      // マウスで別ダイアログ等に移ったフォーカスは奪わない。
+      const active = document.activeElement;
+      const menuEl = ref.current;
+      const insideMenu = !!menuEl && !!active && menuEl.contains(active);
+      if ((insideMenu || active === document.body || !active) && prev && prev.isConnected) {
+        prev.focus({ preventScroll: true });
+      }
+    };
+  }, []);
+
   useEffect(() => {
     const handle = (e: MouseEvent) => {
       if (ref.current && !ref.current.contains(e.target as Node)) {
-        onClose();
+        onCloseRef.current();
       }
     };
+    const getItems = () =>
+      Array.from(
+        ref.current?.querySelectorAll<HTMLButtonElement>('button[role="menuitem"]:not(:disabled)') ?? [],
+      );
+    const focusItem = (el: HTMLElement | undefined) => {
+      if (!el) return;
+      el.focus();
+      el.scrollIntoView({ block: "nearest" });
+    };
     const handleKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+      // メニューはネイティブ同様モーダル扱い。背後のファイル一覧や
+      // グローバルショートカットにキーを渡さない（preventDefault しない限り
+      // ブラウザ既定動作は残る）。
+      e.stopPropagation();
+      if (e.key === "Escape") {
+        e.preventDefault();
+        onCloseRef.current();
+        return;
+      }
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        e.preventDefault();
+        const list = getItems();
+        if (list.length === 0) return;
+        const idx = list.findIndex((el) => el === document.activeElement);
+        if (idx < 0) {
+          focusItem(e.key === "ArrowDown" ? list[0] : list[list.length - 1]);
+        } else {
+          const step = e.key === "ArrowDown" ? 1 : -1;
+          focusItem(list[(idx + step + list.length) % list.length]);
+        }
+        return;
+      }
+      if (e.key === "Home" || e.key === "End") {
+        e.preventDefault();
+        const list = getItems();
+        focusItem(e.key === "Home" ? list[0] : list[list.length - 1]);
+        return;
+      }
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        const active = document.activeElement as HTMLElement | null;
+        if (active && ref.current?.contains(active) && active.getAttribute("role") === "menuitem") {
+          active.click();
+        }
+        return;
+      }
+      if (e.key === "Tab") e.preventDefault();
     };
     // Use capture so we get the event before it bubbles to other handlers
     document.addEventListener("mousedown", handle, true);
@@ -49,7 +115,7 @@ export default function ContextMenu({ x, y, items, onClose }: Props) {
       document.removeEventListener("mousedown", handle, true);
       document.removeEventListener("keydown", handleKey, true);
     };
-  }, [onClose]);
+  }, []);
 
   // 位置調整: まず概算で初期位置を決め、マウント後に実サイズで再クランプする。
   // メニューがウィンドウより高い場合は maxHeight + スクロールで収める
@@ -91,6 +157,8 @@ export default function ContextMenu({ x, y, items, onClose }: Props) {
         minWidth: menuWidth,
         maxHeight: window.innerHeight - 8,
         overflowY: "auto",
+        // 項目幅の端数などで横スクロールバーが出ないようにする
+        overflowX: "hidden",
         color: "var(--kf-text-primary)",
       }}
       onContextMenu={(e) => e.preventDefault()}
@@ -152,7 +220,7 @@ export default function ContextMenu({ x, y, items, onClose }: Props) {
             key={i}
             role="menuitem"
             disabled={item.disabled}
-            className="kf-menu-item w-full flex items-center gap-2.5 px-2.5 mx-1 text-left transition-colors disabled:opacity-30"
+            className="kf-menu-item w-[calc(100%-0.5rem)] flex items-center gap-2.5 px-2.5 mx-1 text-left transition-colors disabled:opacity-30"
             style={{ color: "var(--kf-text-primary)" }}
             onClick={() => {
               if (!item.disabled) {

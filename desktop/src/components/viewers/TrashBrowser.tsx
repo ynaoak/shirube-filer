@@ -342,7 +342,7 @@ export default function TrashBrowser() {
           </div>
           <div style={{ borderTop: "1px solid var(--kf-border)", margin: "2px 0" }} />
           <button
-            className="kf-menu-item flex items-center gap-2 w-full px-2.5 mx-1 text-left"
+            className="kf-menu-item flex items-center gap-2 w-[calc(100%-0.5rem)] px-2.5 mx-1 text-left"
             onClick={() => {
               navigator.clipboard.writeText(pathMenu.path);
               setPathMenu(null);

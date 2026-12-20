@@ -71,10 +71,12 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import ToastHost from "../common/ToastHost";
 import OrganizePreviewDialog from "../dialogs/OrganizePreviewDialog";
 import { useOrganizeInbox } from "../../hooks/useOrganizeInbox";
+import { useWindowShortcuts } from "../../hooks/useWindowShortcuts";
+import { runWindowAction } from "../../lib/windowActions";
 import OrganizeRequestDialog from "../dialogs/OrganizeRequestDialog";
 import { canOrganizeLocally } from "../../lib/organizeLocal";
 import type { OrganizePlan } from "../../lib/organize";
-import { useKeybindings, matchBinding } from "../../store/keybindingStore";
+import { useKeybindings, matchBinding, isMacPlatform } from "../../store/keybindingStore";
 import { useAddons } from "../../store/addonStore";
 import { useUiSettings } from "../../store/uiSettingsStore";
 import { useFollowPathChange, useForgetPathMetadata } from "../../hooks/useFollowPathChange";
@@ -826,6 +828,7 @@ function LayoutRootInner() {
     return buildDiffStatus(entry, otherMap);
   }, [showFolderCompare, paneEntriesMap]);
   const { bindings } = useKeybindings();
+  useWindowShortcuts(bindings);
   // クラウドブラウザウィンドウからのドロップ（CLOUD_FILE_DROP_EVENT）で参照するため、
   // 最新の jobs を ref で保持する（イベントリスナーのクロージャが古い配列を掴むのを防ぐ）。
   const { jobs: syncJobs } = useSyncJobs();
@@ -1473,6 +1476,7 @@ function LayoutRootInner() {
         if (!currentPaneId) return;
         dispatch({ type: "ADD_TAB", paneId: currentPaneId, tab: { id: genId(), paneType: "file", title: "Home", path: "", history: [], historyIndex: 0 } });
       }},
+      { id: "window.toggleMaximize", label: t("commandPalette.toggleMaximize"), icon: "open_in_full", action: () => { runWindowAction("window.toggleMaximize", isMacPlatform()).catch(() => {}); } },
       { id: "split.h",  label: t("commandPalette.splitHorizontal"),               icon: "vertical_split",   action: () => {
         if (!currentPaneId) return;
         dispatch({ type: "SPLIT_PANE", paneId: currentPaneId, direction: "horizontal" });
@@ -1859,7 +1863,7 @@ function LayoutRootInner() {
                 <>
                   <div className="border-t my-1" style={{ borderColor: "var(--kf-border)" }} />
                   <button
-                    className="kf-menu-item flex items-center gap-2 w-full px-2.5 mx-1 text-left"
+                    className="kf-menu-item flex items-center gap-2 w-[calc(100%-0.5rem)] px-2.5 mx-1 text-left"
                     style={{ color: "var(--kf-error)" }}
                     onClick={() => { dispatch({ type: "DELETE_GROUP", groupId: groupMenu.groupId }); setGroupMenu(null); }}
                   >

@@ -1,6 +1,6 @@
 [package]
 name = "shirube-filer"
-version = "2.0.0"
+version = "2.1.0"
 description = "A cross-platform file manager"
 authors = []
 edition = "2021"

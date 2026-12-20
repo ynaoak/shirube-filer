@@ -1,26 +1,44 @@
 //! 画像サムネイルの生成とディスクキャッシュ。
 //!
 //! グリッド表示でフル解像度の画像を WebView に直接読ませると重いため、Rust 側で
-//! 長辺 `THUMB_MAX_EDGE` px に縮小した画像を生成し、`cache_dir()/thumbnails/` に保存する。
+//! 縮小した画像を生成し、`cache_dir()/thumbnails/` に保存する。
 //! フロントは `get_thumbnail` が返したキャッシュファイルのパスを `convertFileSrc` で表示する。
 //!
+//! 解像度は 2 段階（長辺 `THUMB_EDGE_SMALL` / `THUMB_EDGE_LARGE`）。大きいタイル × HiDPI では
+//! 256px だとぼやけるが、全件を 512px にすると生成コスト・容量が増えるため、タイルの
+//! 物理ピクセル数に応じてフロントが段を選ぶ。
+//!
 //! キャッシュ配置: `cache_dir()/thumbnails/<hex[0..2]>/<hex>.<jpg|png>`
-//! （`hex` = `cache_key()`。元ファイルのパス・mtime・サイズが変われば別キーになるので、
-//! 古いサムネイルを無効化する処理は持たない。容量は `clear_thumbnail_cache` で回収する）。
+//! （`hex` = `cache_key()`。元ファイルのパス・mtime・サイズ・段が変われば別キーになるので、
+//! 古いサムネイルを無効化する処理は持たない）。
+//!
+//! 使われなくなったキャッシュの回収: キャッシュヒット時にファイル mtime を「最終使用時刻」
+//! として更新（`touch_if_stale`）し、`prune_thumbnail_cache` が mtime の古いものと容量超過分を
+//! 古い順に削除する。専用の索引ファイルを持たず、ファイルシステムの mtime だけで完結させる。
+//! `refresh_thumbnails` は指定ファイルのキャッシュを両段とも削除して再生成させる。
 
 use crate::config::cache_dir;
 use image::codecs::jpeg::JpegEncoder;
 use image::codecs::png::PngEncoder;
+use serde::Serialize;
 use image::{DynamicImage, ExtendedColorType, ImageEncoder, ImageFormat, ImageReader};
 use sha2::{Digest, Sha256};
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::Semaphore;
 
-/// サムネイルの長辺（px）。128px タイル × HiDPI 2x をカバーする。
-pub const THUMB_MAX_EDGE: u32 = 256;
+/// 小さい段のサムネイル長辺（px）。128px タイル × HiDPI 2x をカバーする。
+pub const THUMB_EDGE_SMALL: u32 = 256;
+/// 大きい段のサムネイル長辺（px）。256px タイル × HiDPI 2x をカバーする。
+pub const THUMB_EDGE_LARGE: u32 = 512;
+/// キャッシュヒット時に mtime を更新する間隔の閾値。ヒットのたびに書き込むと
+/// グリッドのスクロールで無駄な I/O になるので、1 日に 1 回程度に間引く。
+const TOUCH_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
+/// 生成途中の一時ファイルとみなして削除を避ける期間。これより古い一時ファイルは
+/// クラッシュ等で残った残骸として回収する。
+const TEMP_FILE_GRACE: Duration = Duration::from_secs(60 * 60);
 /// これを超えるサイズの元ファイルはサムネイルを作らない（デコードで巨大メモリを使わせない）。
 pub const THUMB_MAX_SOURCE_BYTES: u64 = 64 * 1024 * 1024;
 /// ヘッダから読んだ寸法の積がこれを超える画像はデコードしない。
@@ -43,7 +61,7 @@ fn thumbnails_dir() -> PathBuf {
 }
 
 /// 拡張子がサムネイル対象か（大文字小文字は区別しない）。
-fn is_supported_extension(path: &Path) -> bool {
+pub(crate) fn is_supported_extension(path: &Path) -> bool {
     path.extension()
         .and_then(|e| e.to_str())
         .map(|e| {
@@ -53,9 +71,19 @@ fn is_supported_extension(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
-/// キャッシュキー: `sha256(パス文字列 + "\0" + mtime秒 + "\0" + len)` の hex。
+/// 要求された長辺を 2 段のどちらかに丸める（256 超 → 512、それ以外・未指定 → 256）。
+/// 任意の値を受けるとキャッシュが段ごとに増殖するため、段は 2 つに固定する。
+fn snap_edge(edge: Option<u32>) -> u32 {
+    match edge {
+        Some(e) if e > THUMB_EDGE_SMALL => THUMB_EDGE_LARGE,
+        _ => THUMB_EDGE_SMALL,
+    }
+}
+
+/// キャッシュキー: `sha256(パス文字列 + "\0" + mtime秒 + "\0" + len + "\0" + edge)` の hex。
 /// mtime が UNIX エポックより前なら負の秒数を使う。
-fn cache_key(path: &Path, mtime: SystemTime, len: u64) -> String {
+/// 段（edge）をキーに含めるので、256 と 512 は別ファイルとして共存する。
+fn cache_key(path: &Path, mtime: SystemTime, len: u64, edge: u32) -> String {
     let secs: i64 = match mtime.duration_since(UNIX_EPOCH) {
         Ok(d) => d.as_secs() as i64,
         Err(e) => -(e.duration().as_secs() as i64),
@@ -66,6 +94,8 @@ fn cache_key(path: &Path, mtime: SystemTime, len: u64) -> String {
     hasher.update(secs.to_string().as_bytes());
     hasher.update(b"\0");
     hasher.update(len.to_string().as_bytes());
+    hasher.update(b"\0");
+    hasher.update(edge.to_string().as_bytes());
     hasher
         .finalize()
         .iter()
@@ -173,11 +203,12 @@ fn temp_path_for(out: &Path) -> PathBuf {
 
 /// `src` からサムネイルを生成して保存する。
 ///
+/// `edge` は長辺の上限（`THUMB_EDGE_*`）。
 /// `out` は拡張子抜きのキャッシュパス（`cache_stem()`）。出力形式は画像の内容で決まり
 /// （アルファあり → PNG、なし → JPEG）、実ファイルは `out.jpg` か `out.png` になる。
 /// 書き込みは同じディレクトリの一時ファイルに書いてから rename するアトミック方式で、
 /// 同じキーを並行生成しても壊れたファイルは残らない。
-fn generate(src: &Path, out: &Path) -> Result<(), String> {
+fn generate(src: &Path, out: &Path, edge: u32) -> Result<(), String> {
     let err = |e: &dyn std::fmt::Display| format!("{}: {e}", src.display());
 
     // 1. 寸法だけ先に読み、巨大画像はデコード前に弾く。
@@ -197,12 +228,12 @@ fn generate(src: &Path, out: &Path) -> Result<(), String> {
         .map_err(|e| err(&e))?;
 
     // 2〜3. 縮小と EXIF orientation の適用。
-    // 縮小の枠は正方形（THUMB_MAX_EDGE × THUMB_MAX_EDGE）なので、回転・反転と縮小は
+    // 縮小の枠は正方形（edge × edge）なので、回転・反転と縮小は
     // どちらを先にしても結果の寸法は同じ。フル解像度で回転すると元画像と同サイズの
     // バッファがもう 1 枚必要になるため、縮小してから回転してピークメモリを抑える。
-    // 長辺が既に THUMB_MAX_EDGE 以下なら拡大せずそのまま使う。
-    let img = if img.width() > THUMB_MAX_EDGE || img.height() > THUMB_MAX_EDGE {
-        img.thumbnail(THUMB_MAX_EDGE, THUMB_MAX_EDGE)
+    // 長辺が既に edge 以下なら拡大せずそのまま使う。
+    let img = if img.width() > edge || img.height() > edge {
+        img.thumbnail(edge, edge)
     } else {
         img
     };
@@ -264,8 +295,29 @@ fn generation_semaphore() -> &'static Semaphore {
     })
 }
 
+/// キャッシュヒット時に「最終使用時刻」として mtime を現在時刻に更新する。
+/// 前回更新から `TOUCH_INTERVAL` 未満なら何もしない（書き込みの間引き）。失敗は無視する
+/// （読み取り専用のキャッシュ等でも表示自体は成功させたい）。
+fn touch_if_stale(file: &Path) {
+    let Ok(modified) = std::fs::metadata(file).and_then(|m| m.modified()) else {
+        return;
+    };
+    let stale = SystemTime::now()
+        .duration_since(modified)
+        .map(|age| age > TOUCH_INTERVAL)
+        .unwrap_or(false);
+    if !stale {
+        return;
+    }
+    if let Ok(f) = std::fs::File::options().write(true).open(file) {
+        let _ = f.set_modified(SystemTime::now());
+    }
+}
+
 /// `get_thumbnail` の中核（キャッシュルートを引数で受け取る。テストから直接呼ぶ）。
-async fn get_thumbnail_in(root: &Path, path: &str) -> Result<PathBuf, String> {
+/// `edge` は丸め前の要求値（`snap_edge` で 2 段に丸める）。
+async fn get_thumbnail_in(root: &Path, path: &str, edge: Option<u32>) -> Result<PathBuf, String> {
+    let edge = snap_edge(edge);
     if crate::archive_commands::is_archive_path(path) || crate::mtp_commands::is_mtp_path(path) {
         return Err("thumbnails are not supported for virtual paths".into());
     }
@@ -288,10 +340,11 @@ async fn get_thumbnail_in(root: &Path, path: &str) -> Result<PathBuf, String> {
         ));
     }
     let mtime = meta.modified().map_err(|e| format!("{path}: {e}"))?;
-    let key = cache_key(&src, mtime, len);
+    let key = cache_key(&src, mtime, len, edge);
 
     // キャッシュがあれば生成待ちせずに即返す。
     if let Some(hit) = find_cached(root, &key) {
+        touch_if_stale(&hit);
         return Ok(hit);
     }
 
@@ -305,7 +358,7 @@ async fn get_thumbnail_in(root: &Path, path: &str) -> Result<PathBuf, String> {
     }
 
     let stem = cache_stem(root, &key);
-    tokio::task::spawn_blocking(move || generate(&src, &stem))
+    tokio::task::spawn_blocking(move || generate(&src, &stem, edge))
         .await
         .map_err(|e| e.to_string())??;
 
@@ -314,9 +367,10 @@ async fn get_thumbnail_in(root: &Path, path: &str) -> Result<PathBuf, String> {
 
 /// 画像のサムネイルを（必要なら生成して）返す。戻り値はキャッシュファイルの絶対パス。
 /// 仮想パス（archive:// / mtp://）・相対パス・非対象拡張子・サイズ超過・生成失敗は Err。
+/// `edge` は長辺の希望値で、256 超なら 512 段、それ以外（None 含む）は 256 段に丸める。
 #[tauri::command]
-pub async fn get_thumbnail(path: String) -> Result<String, String> {
-    let out = get_thumbnail_in(&thumbnails_dir(), &path).await?;
+pub async fn get_thumbnail(path: String, edge: Option<u32>) -> Result<String, String> {
+    let out = get_thumbnail_in(&thumbnails_dir(), &path, edge).await?;
     Ok(out.to_string_lossy().into_owned())
 }
 
@@ -365,6 +419,157 @@ pub fn get_thumbnail_cache_size() -> Result<u64, String> {
 #[tauri::command(async)]
 pub fn clear_thumbnail_cache() -> Result<(), String> {
     clear_dir(&thumbnails_dir()).map_err(|e| e.to_string())
+}
+
+/// `prune_thumbnail_cache` の結果。
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PruneResult {
+    pub removed_files: u32,
+    pub freed_bytes: u64,
+    pub remaining_bytes: u64,
+}
+
+/// 生成途中の一時ファイル（`temp_path_for` の `<name>.tmp-<pid>-<rand>`）か。
+fn is_temp_file(path: &Path) -> bool {
+    path.file_name()
+        .map(|n| n.to_string_lossy().contains(".tmp-"))
+        .unwrap_or(false)
+}
+
+/// キャッシュ配下を掃除する（`now` を引数にしてテスト可能にした中核）。
+///
+/// 1. mtime が `max_age` より古いファイルを削除（None なら年齢制限なし）。
+/// 2. 残りの合計が `max_bytes` を超えていれば、mtime の古い順に上限以下になるまで削除
+///    （None なら容量制限なし）。
+/// 3. 空になった `<hex2>` サブディレクトリを削除。
+/// 一時ファイルは生成中の可能性があるため `TEMP_FILE_GRACE` 未満なら触らず、
+/// 超えていれば残骸として年齢・容量の条件に関係なく削除する。
+/// 個々のファイルの失敗（読み取り中・既に消えた等）は無視して続行する。
+fn prune_dir(
+    root: &Path,
+    now: SystemTime,
+    max_age: Option<Duration>,
+    max_bytes: Option<u64>,
+) -> std::io::Result<PruneResult> {
+    let mut result = PruneResult::default();
+    let top = match std::fs::read_dir(root) {
+        Ok(it) => it,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(result),
+        Err(e) => return Err(e),
+    };
+
+    // (パス, mtime, サイズ) 年齢判定を生き残った通常ファイル。
+    let mut kept: Vec<(PathBuf, SystemTime, u64)> = Vec::new();
+    let mut subdirs: Vec<PathBuf> = Vec::new();
+    for entry in top {
+        let Ok(entry) = entry else { continue };
+        let Ok(ft) = entry.file_type() else { continue };
+        if !ft.is_dir() {
+            continue;
+        }
+        let dir = entry.path();
+        subdirs.push(dir.clone());
+        let Ok(files) = std::fs::read_dir(&dir) else { continue };
+        for f in files {
+            let Ok(f) = f else { continue };
+            let Ok(ft) = f.file_type() else { continue };
+            if !ft.is_file() {
+                continue;
+            }
+            let Ok(meta) = f.metadata() else { continue };
+            let mtime = meta.modified().unwrap_or(UNIX_EPOCH);
+            let size = meta.len();
+            let age = now.duration_since(mtime).unwrap_or(Duration::ZERO);
+            let path = f.path();
+
+            // 生成中かもしれない一時ファイルは容量計算にも含めず、猶予内ならそのまま残す。
+            let remove = if is_temp_file(&path) {
+                age > TEMP_FILE_GRACE
+            } else if max_age.is_some_and(|m| age > m) {
+                true
+            } else {
+                kept.push((path.clone(), mtime, size));
+                false
+            };
+            if remove && std::fs::remove_file(&path).is_ok() {
+                result.removed_files += 1;
+                result.freed_bytes += size;
+            }
+        }
+    }
+
+    let mut total: u64 = kept.iter().map(|(_, _, s)| *s).sum();
+    if let Some(cap) = max_bytes {
+        if total > cap {
+            kept.sort_by_key(|(_, mtime, _)| *mtime);
+            for (path, _, size) in &kept {
+                if total <= cap {
+                    break;
+                }
+                if std::fs::remove_file(path).is_ok() {
+                    total -= size;
+                    result.removed_files += 1;
+                    result.freed_bytes += size;
+                }
+            }
+        }
+    }
+    result.remaining_bytes = total;
+
+    // 空サブディレクトリの回収。remove_dir は空でなければ失敗するので判定不要。
+    for dir in subdirs {
+        let _ = std::fs::remove_dir(&dir);
+    }
+    Ok(result)
+}
+
+/// 使われていないサムネイルキャッシュを削除する。
+/// `max_age_days`: この日数より長く使われていないものを削除（None = 無期限）。
+/// `max_bytes`: 合計がこれを超えたら古いものから削除（None = 無制限）。
+/// ディレクトリ走査は重いので blocking スレッドで実行し、UI を止めない。
+#[tauri::command]
+pub async fn prune_thumbnail_cache(
+    max_age_days: Option<u32>,
+    max_bytes: Option<u64>,
+) -> Result<PruneResult, String> {
+    let max_age = max_age_days.map(|d| Duration::from_secs(d as u64 * 24 * 60 * 60));
+    tokio::task::spawn_blocking(move || {
+        prune_dir(&thumbnails_dir(), SystemTime::now(), max_age, max_bytes)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())
+}
+
+/// 指定ファイルのサムネイルキャッシュを両段とも削除する（`refresh_thumbnails` の中核）。
+/// 元ファイルが存在しない・stat できないものは（キーを計算できないので）スキップする。
+/// 戻り値は削除したキャッシュファイル数。
+fn refresh_in(root: &Path, paths: &[String]) -> u32 {
+    let mut deleted = 0;
+    for p in paths {
+        let src = Path::new(p);
+        let Ok(meta) = std::fs::metadata(src) else { continue };
+        let Ok(mtime) = meta.modified() else { continue };
+        for edge in [THUMB_EDGE_SMALL, THUMB_EDGE_LARGE] {
+            let key = cache_key(src, mtime, meta.len(), edge);
+            let stem = cache_stem(root, &key);
+            for ext in CACHE_EXTENSIONS {
+                if std::fs::remove_file(stem.with_extension(ext)).is_ok() {
+                    deleted += 1;
+                }
+            }
+        }
+    }
+    deleted
+}
+
+/// 指定ファイルのサムネイルを破棄し、次回表示時に再生成させる。
+#[tauri::command]
+pub async fn refresh_thumbnails(paths: Vec<String>) -> Result<u32, String> {
+    tokio::task::spawn_blocking(move || refresh_in(&thumbnails_dir(), &paths))
+        .await
+        .map_err(|e| e.to_string())
 }
 
 /// サムネイルキャッシュを asset プロトコルで読めるようにする（setup から呼ぶ）。
@@ -443,14 +648,214 @@ mod tests {
     fn cache_key_is_stable_and_sensitive_to_each_input() {
         let p = Path::new("/photos/a.jpg");
         let t = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
-        let k = cache_key(p, t, 1234);
-        assert_eq!(k, cache_key(p, t, 1234));
+        let k = cache_key(p, t, 1234, 256);
+        assert_eq!(k, cache_key(p, t, 1234, 256));
         assert_eq!(k.len(), 64);
         assert!(k.chars().all(|c| c.is_ascii_hexdigit()));
 
-        assert_ne!(k, cache_key(p, t + Duration::from_secs(1), 1234));
-        assert_ne!(k, cache_key(p, t, 1235));
-        assert_ne!(k, cache_key(Path::new("/photos/b.jpg"), t, 1234));
+        assert_ne!(k, cache_key(p, t + Duration::from_secs(1), 1234, 256));
+        assert_ne!(k, cache_key(p, t, 1235, 256));
+        assert_ne!(k, cache_key(Path::new("/photos/b.jpg"), t, 1234, 256));
+    }
+
+
+    #[test]
+    fn cache_key_differs_per_tier() {
+        let p = Path::new("/photos/a.jpg");
+        let t = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        assert_ne!(
+            cache_key(p, t, 1234, THUMB_EDGE_SMALL),
+            cache_key(p, t, 1234, THUMB_EDGE_LARGE)
+        );
+    }
+
+    #[test]
+    fn snap_edge_rounds_to_two_tiers() {
+        assert_eq!(snap_edge(None), 256);
+        assert_eq!(snap_edge(Some(0)), 256);
+        assert_eq!(snap_edge(Some(128)), 256);
+        assert_eq!(snap_edge(Some(256)), 256);
+        assert_eq!(snap_edge(Some(257)), 512);
+        assert_eq!(snap_edge(Some(512)), 512);
+        assert_eq!(snap_edge(Some(4096)), 512);
+    }
+
+    #[test]
+    fn generate_large_tier_reaches_512_and_does_not_upscale() {
+        let tmp = TempDir::new("gen-large");
+        let big = tmp.0.join("big.png");
+        write_rgb_png(&big, 2000, 1000);
+        let stem = tmp.0.join("big_out");
+        generate(&big, &stem, THUMB_EDGE_LARGE).unwrap();
+        let img = image::open(stem.with_extension("jpg")).unwrap();
+        assert_eq!((img.width(), img.height()), (512, 256));
+
+        // 300px の元画像は 512 段でも拡大しない。
+        let small = tmp.0.join("small.png");
+        write_rgb_png(&small, 300, 200);
+        let stem = tmp.0.join("small_out");
+        generate(&small, &stem, THUMB_EDGE_LARGE).unwrap();
+        let img = image::open(stem.with_extension("jpg")).unwrap();
+        assert_eq!((img.width(), img.height()), (300, 200));
+    }
+
+    #[test]
+    fn tiers_are_cached_separately() {
+        let tmp = TempDir::new("tiers");
+        let root = tmp.0.join("thumbnails");
+        let src = tmp.0.join("photo.png");
+        write_rgb_png(&src, 1000, 500);
+        let s = src.to_string_lossy().into_owned();
+        let small = block_on(get_thumbnail_in(&root, &s, Some(256))).unwrap();
+        let large = block_on(get_thumbnail_in(&root, &s, Some(512))).unwrap();
+        assert_ne!(small, large);
+        assert_eq!(image::open(&small).unwrap().width(), 256);
+        assert_eq!(image::open(&large).unwrap().width(), 512);
+    }
+
+    // ── touch_if_stale ─────────────────────────────────────────
+
+    fn set_mtime(path: &Path, t: SystemTime) {
+        std::fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(t)
+            .unwrap();
+    }
+
+    #[test]
+    fn touch_updates_only_stale_files() {
+        let tmp = TempDir::new("touch");
+        let old = tmp.0.join("old.jpg");
+        let fresh = tmp.0.join("fresh.jpg");
+        std::fs::write(&old, b"x").unwrap();
+        std::fs::write(&fresh, b"x").unwrap();
+        let two_days_ago = SystemTime::now() - Duration::from_secs(2 * 86400);
+        let one_hour_ago = SystemTime::now() - Duration::from_secs(3600);
+        set_mtime(&old, two_days_ago);
+        set_mtime(&fresh, one_hour_ago);
+
+        touch_if_stale(&old);
+        touch_if_stale(&fresh);
+
+        let m_old = std::fs::metadata(&old).unwrap().modified().unwrap();
+        let m_fresh = std::fs::metadata(&fresh).unwrap().modified().unwrap();
+        assert!(SystemTime::now().duration_since(m_old).unwrap() < Duration::from_secs(60));
+        // 24h 未満は書き換えない。
+        assert!(m_fresh <= one_hour_ago + Duration::from_secs(1));
+    }
+
+    // ── prune_dir ──────────────────────────────────────────────
+
+    const DAY: u64 = 86400;
+
+    fn put(root: &Path, sub: &str, name: &str, size: usize, age: Duration, now: SystemTime) -> PathBuf {
+        let dir = root.join(sub);
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join(name);
+        std::fs::write(&p, vec![0u8; size]).unwrap();
+        set_mtime(&p, now - age);
+        p
+    }
+
+    #[test]
+    fn prune_removes_files_older_than_max_age() {
+        let tmp = TempDir::new("prune-age");
+        let now = SystemTime::now();
+        let old = put(&tmp.0, "aa", "old.jpg", 100, Duration::from_secs(40 * DAY), now);
+        let new = put(&tmp.0, "bb", "new.jpg", 100, Duration::from_secs(DAY), now);
+
+        let r = prune_dir(&tmp.0, now, Some(Duration::from_secs(30 * DAY)), None).unwrap();
+
+        assert!(!old.exists());
+        assert!(new.exists());
+        assert_eq!(r, PruneResult { removed_files: 1, freed_bytes: 100, remaining_bytes: 100 });
+    }
+
+    #[test]
+    fn prune_without_limits_removes_nothing() {
+        let tmp = TempDir::new("prune-none");
+        let now = SystemTime::now();
+        let f = put(&tmp.0, "aa", "a.jpg", 50, Duration::from_secs(900 * DAY), now);
+        let r = prune_dir(&tmp.0, now, None, None).unwrap();
+        assert!(f.exists());
+        assert_eq!(r.removed_files, 0);
+        assert_eq!(r.remaining_bytes, 50);
+    }
+
+    #[test]
+    fn prune_size_cap_removes_oldest_first() {
+        let tmp = TempDir::new("prune-cap");
+        let now = SystemTime::now();
+        let oldest = put(&tmp.0, "aa", "1.jpg", 100, Duration::from_secs(5 * DAY), now);
+        let middle = put(&tmp.0, "bb", "2.jpg", 100, Duration::from_secs(3 * DAY), now);
+        let newest = put(&tmp.0, "cc", "3.jpg", 100, Duration::from_secs(DAY), now);
+
+        let r = prune_dir(&tmp.0, now, None, Some(150)).unwrap();
+
+        assert!(!oldest.exists());
+        assert!(!middle.exists());
+        assert!(newest.exists());
+        assert_eq!(r, PruneResult { removed_files: 2, freed_bytes: 200, remaining_bytes: 100 });
+    }
+
+    #[test]
+    fn prune_handles_temp_files_by_age() {
+        let tmp = TempDir::new("prune-temp");
+        let now = SystemTime::now();
+        let young = put(&tmp.0, "aa", "x.jpg.tmp-1-ab", 10, Duration::from_secs(60), now);
+        let stale = put(&tmp.0, "aa", "y.jpg.tmp-1-cd", 10, Duration::from_secs(2 * 3600), now);
+
+        // 厳しい上限でも、生成中の一時ファイルは触らない。
+        let r = prune_dir(&tmp.0, now, Some(Duration::from_secs(1)), Some(0)).unwrap();
+
+        assert!(young.exists());
+        assert!(!stale.exists());
+        assert_eq!(r.removed_files, 1);
+    }
+
+    #[test]
+    fn prune_removes_empty_subdirs_only() {
+        let tmp = TempDir::new("prune-dirs");
+        let now = SystemTime::now();
+        put(&tmp.0, "aa", "old.jpg", 10, Duration::from_secs(10 * DAY), now);
+        let keep = put(&tmp.0, "bb", "new.jpg", 10, Duration::from_secs(60), now);
+
+        prune_dir(&tmp.0, now, Some(Duration::from_secs(DAY)), None).unwrap();
+
+        assert!(!tmp.0.join("aa").exists());
+        assert!(tmp.0.join("bb").is_dir());
+        assert!(keep.exists());
+    }
+
+    #[test]
+    fn prune_missing_root_is_ok() {
+        let tmp = TempDir::new("prune-missing");
+        let r = prune_dir(&tmp.0.join("nope"), SystemTime::now(), None, None).unwrap();
+        assert_eq!(r, PruneResult::default());
+    }
+
+    // ── refresh_in ─────────────────────────────────────────────
+
+    #[test]
+    fn refresh_deletes_both_tiers_and_skips_missing_sources() {
+        let tmp = TempDir::new("refresh");
+        let root = tmp.0.join("thumbnails");
+        let src = tmp.0.join("photo.png");
+        write_rgb_png(&src, 1000, 500);
+        let s = src.to_string_lossy().into_owned();
+        let small = block_on(get_thumbnail_in(&root, &s, Some(256))).unwrap();
+        let large = block_on(get_thumbnail_in(&root, &s, Some(512))).unwrap();
+
+        let missing = tmp.0.join("gone.png").to_string_lossy().into_owned();
+        let n = refresh_in(&root, &[s.clone(), missing]);
+
+        assert_eq!(n, 2);
+        assert!(!small.exists());
+        assert!(!large.exists());
+        // 再要求すれば再生成される。
+        assert!(block_on(get_thumbnail_in(&root, &s, Some(256))).unwrap().is_file());
     }
 
     #[test]
@@ -557,7 +962,7 @@ mod tests {
         write_rgb_png(&src, 1000, 500);
         let stem = tmp.0.join("out").join("ab").join("abcd");
 
-        generate(&src, &stem).unwrap();
+        generate(&src, &stem, THUMB_EDGE_SMALL).unwrap();
 
         let out = stem.with_extension("jpg");
         assert!(out.is_file());
@@ -584,7 +989,7 @@ mod tests {
         write_rgba_png(&src, 300, 600);
         let stem = tmp.0.join("abcd");
 
-        generate(&src, &stem).unwrap();
+        generate(&src, &stem, THUMB_EDGE_SMALL).unwrap();
 
         let out = stem.with_extension("png");
         assert!(out.is_file());
@@ -601,7 +1006,7 @@ mod tests {
         write_rgb_png(&src, 100, 40);
         let stem = tmp.0.join("abcd");
 
-        generate(&src, &stem).unwrap();
+        generate(&src, &stem, THUMB_EDGE_SMALL).unwrap();
 
         let img = image::open(stem.with_extension("jpg")).unwrap();
         assert_eq!((img.width(), img.height()), (100, 40));
@@ -646,7 +1051,7 @@ mod tests {
         assert_eq!(read_orientation(&src, Some(ImageFormat::Jpeg)), 6);
         let stem = tmp.0.join("abcd");
 
-        generate(&src, &stem).unwrap();
+        generate(&src, &stem, THUMB_EDGE_SMALL).unwrap();
 
         let img = image::open(stem.with_extension("jpg")).unwrap();
         // 600x300 → 縮小 256x128 → 時計回り 90° で 128x256（赤が上、青が下）。
@@ -672,7 +1077,7 @@ mod tests {
         let src = tmp.0.join("broken.jpg");
         std::fs::write(&src, b"not an image").unwrap();
         let stem = tmp.0.join("abcd");
-        assert!(generate(&src, &stem).is_err());
+        assert!(generate(&src, &stem, THUMB_EDGE_SMALL).is_err());
         assert!(find_cached(&tmp.0, "abcd").is_none());
     }
 
@@ -686,7 +1091,7 @@ mod tests {
         write_rgb_png(&src, 1000, 500);
         let src_str = src.to_string_lossy().into_owned();
 
-        let first = block_on(get_thumbnail_in(&root, &src_str)).unwrap();
+        let first = block_on(get_thumbnail_in(&root, &src_str, None)).unwrap();
         assert!(first.starts_with(&root));
         assert_eq!(first.extension().unwrap(), "jpg");
         let mtime1 = std::fs::metadata(&first).unwrap().modified().unwrap();
@@ -694,7 +1099,7 @@ mod tests {
         // 再生成されれば mtime が変わるよう、ファイルシステムの時刻分解能より長く待つ。
         std::thread::sleep(Duration::from_millis(1100));
 
-        let second = block_on(get_thumbnail_in(&root, &src_str)).unwrap();
+        let second = block_on(get_thumbnail_in(&root, &src_str, None)).unwrap();
         assert_eq!(first, second);
         let mtime2 = std::fs::metadata(&second).unwrap().modified().unwrap();
         assert_eq!(mtime1, mtime2);
@@ -712,19 +1117,19 @@ mod tests {
 
         let svg = tmp.0.join("icon.svg");
         std::fs::write(&svg, b"<svg/>").unwrap();
-        assert!(block_on(get_thumbnail_in(&root, &svg.to_string_lossy())).is_err());
+        assert!(block_on(get_thumbnail_in(&root, &svg.to_string_lossy(), None)).is_err());
 
         let avif = tmp.0.join("photo.avif");
         std::fs::write(&avif, b"").unwrap();
-        assert!(block_on(get_thumbnail_in(&root, &avif.to_string_lossy())).is_err());
+        assert!(block_on(get_thumbnail_in(&root, &avif.to_string_lossy(), None)).is_err());
 
         let txt = tmp.0.join("note.txt");
         std::fs::write(&txt, b"hello").unwrap();
-        assert!(block_on(get_thumbnail_in(&root, &txt.to_string_lossy())).is_err());
+        assert!(block_on(get_thumbnail_in(&root, &txt.to_string_lossy(), None)).is_err());
 
-        assert!(block_on(get_thumbnail_in(&root, "archive:///tmp/a.zip!/x.png")).is_err());
-        assert!(block_on(get_thumbnail_in(&root, "mtp://Phone/DCIM/x.jpg")).is_err());
-        assert!(block_on(get_thumbnail_in(&root, "relative/x.png")).is_err());
+        assert!(block_on(get_thumbnail_in(&root, "archive:///tmp/a.zip!/x.png", None)).is_err());
+        assert!(block_on(get_thumbnail_in(&root, "mtp://Phone/DCIM/x.jpg", None)).is_err());
+        assert!(block_on(get_thumbnail_in(&root, "relative/x.png", None)).is_err());
 
         // 何も生成されていないこと。
         assert_eq!(dir_size(&root).unwrap(), 0);

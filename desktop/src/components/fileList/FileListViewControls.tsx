@@ -1,6 +1,7 @@
 import { useTranslation } from "react-i18next";
 import { ViewMode } from "../../types/fileListTypes";
 import Icon from "../common/Icon";
+import { nextGridSize, type GridItemSize } from "./viewZoom";
 
 /** 表示形式ボタンを1回押したときの遷移先。 */
 const NEXT_VIEW: Record<ViewMode, ViewMode> = {
@@ -26,8 +27,8 @@ type Props = {
   tabId: string;
   viewMode: ViewMode;
   setViewMode: React.Dispatch<React.SetStateAction<ViewMode>>;
-  gridItemSize: 64 | 96 | 128;
-  setGridItemSize: React.Dispatch<React.SetStateAction<64 | 96 | 128>>;
+  gridItemSize: GridItemSize;
+  setGridItemSize: React.Dispatch<React.SetStateAction<GridItemSize>>;
   showTreemap: boolean;
   setShowTreemap: React.Dispatch<React.SetStateAction<boolean>>;
   onRefresh: () => void;
@@ -67,7 +68,7 @@ export default function FileListViewControls({
       {viewMode === "grid" && (
         <button
           onClick={() => {
-            const next = gridItemSize === 64 ? 96 : gridItemSize === 96 ? 128 : 64;
+            const next = nextGridSize(gridItemSize);
             setGridItemSize(next);
             localStorage.setItem(`kf-grid-size-${tabId}`, String(next));
           }}

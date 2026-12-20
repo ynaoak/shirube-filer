@@ -515,7 +515,7 @@ export default function GitPanel({ activePath, onClose }: Props) {
             style={{ borderColor: "var(--kf-border)", backgroundColor: "var(--kf-bg-secondary)" }}
           >
             <input
-              className="flex-1 px-1 py-0.5 rounded border text-[10px]"
+              className="flex-1 px-1 py-0.5 rounded border text-[10px] kf-no-focus-ring"
               style={{ backgroundColor: "var(--kf-bg-tertiary)", borderColor: "var(--kf-border)", color: "var(--kf-text-primary)" }}
               placeholder={t("gitPanel.stashMessagePlaceholder")}
               value={stashMsg}
@@ -715,7 +715,7 @@ export default function GitPanel({ activePath, onClose }: Props) {
               onChange={(e) => setCommitMsg(e.target.value)}
               placeholder={t("gitPanel.commitMessagePlaceholder")}
               rows={2}
-              className="w-full resize-none rounded px-2 py-1 text-xs outline-none"
+              className="w-full resize-none rounded px-2 py-1 text-xs outline-none kf-no-focus-ring"
               style={{
                 backgroundColor: "var(--kf-bg-secondary)",
                 color: "var(--kf-text-primary)",

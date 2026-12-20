@@ -17,8 +17,8 @@ export type { KeybindingsConfig } from "../types/keybinding";
 export const DEFAULT_BINDINGS: KeyBinding[] = [
   { action: "file.selectUp",   keys: [{ key: "ArrowUp" }],               description: "keybindings.selectPrev" },
   { action: "file.selectDown", keys: [{ key: "ArrowDown" }],             description: "keybindings.selectNext" },
-  { action: "file.open",       keys: [{ key: "Enter" }, { key: "ArrowDown", meta: true }], description: "keybindings.open" },
-  { action: "file.navigateUp", keys: [{ key: "Backspace" }, { key: "ArrowUp", meta: true }], description: "keybindings.navigateUp" },
+  { action: "file.open",       keys: [{ key: "Enter" }, { key: "ArrowDown", meta: true, platform: "mac" }], description: "keybindings.open" },
+  { action: "file.navigateUp", keys: [{ key: "Backspace" }, { key: "ArrowUp", meta: true, platform: "mac" }], description: "keybindings.navigateUp" },
   { action: "file.rename",     keys: [{ key: "F2" }],                    description: "keybindings.rename" },
   { action: "file.delete",     keys: [{ key: "Delete" }, { key: "Backspace", meta: true }], description: "keybindings.delete" },
   { action: "file.refresh",    keys: [{ key: "F5" }, { key: "r", meta: true }], description: "keybindings.refresh" },
@@ -32,12 +32,31 @@ export const DEFAULT_BINDINGS: KeyBinding[] = [
   { action: "search.open",     keys: [{ key: "f", ctrl: true }, { key: "f", meta: true }], description: "keybindings.openSearch" },
   { action: "tab.new",         keys: [{ key: "t", ctrl: true }, { key: "t", meta: true }], description: "keybindings.newTab" },
   { action: "tab.close",       keys: [{ key: "w", ctrl: true }, { key: "w", meta: true }], description: "keybindings.closeTab" },
+  // ── ウィンドウ操作 ──
+  // Windows/Linux: F11 で最大化⇔元に戻す、Win+↑ で最大化、Win+↓ で元に戻す。
+  //   （decorations:false のカスタムタイトルバーでは OS の Win+↑/↓ が効かない
+  //     ことがあるため、アプリ側でも受ける。）
+  // macOS: F11 / ⌃⌘F でフルスクリーン切り替え（⌃⌘F は「ウィンドウ」メニューの
+  //   純正項目と同じキー。メニューが先に受けた場合も結果は同じ）。F11 は macOS の
+  //   既定では「デスクトップを表示」に取られるため、効かない場合は fn+F11 か
+  //   システム設定側の割り当て解除が必要。⌘↑/⌘↓ は Finder 慣習の
+  //   「親フォルダ/開く」に使っているため、最大化・元に戻すは既定では割り当てない。
+  { action: "window.toggleMaximize", keys: [{ key: "F11" }, { key: "f", ctrl: true, meta: true, platform: "mac" }], description: "keybindings.toggleMaximize" },
+  { action: "window.maximize",       keys: [{ key: "ArrowUp", meta: true, platform: "nonMac" }],   description: "keybindings.maximizeWindow" },
+  { action: "window.restore",        keys: [{ key: "ArrowDown", meta: true, platform: "nonMac" }], description: "keybindings.restoreWindow" },
 ];
+
+/** KeyDescriptor が実行中の OS で有効か（platform 未指定なら常に有効）。 */
+export function keyAppliesToPlatform(desc: KeyDescriptor, isMac: boolean = isMacPlatform()): boolean {
+  if (!desc.platform) return true;
+  return desc.platform === "mac" ? isMac : !isMac;
+}
 
 export function matchKey(
   desc: KeyDescriptor,
   e: KeyboardEvent | React.KeyboardEvent
 ): boolean {
+  if (!keyAppliesToPlatform(desc)) return false;
   return (
     e.key === desc.key &&
     !!e.ctrlKey === !!desc.ctrl &&
@@ -94,7 +113,9 @@ export function shortcutLabelFor(bindings: KeyBinding[], action: ShortcutAction)
   const b = bindings.find((x) => x.action === action);
   if (!b || b.keys.length === 0) return undefined;
   const isMac = isMacPlatform();
-  const key = b.keys.find((k) => (isMac ? k.meta : !k.meta)) ?? b.keys[0];
+  const keys = b.keys.filter((k) => keyAppliesToPlatform(k, isMac));
+  if (keys.length === 0) return undefined;
+  const key = keys.find((k) => (isMac ? k.meta : !k.meta)) ?? keys[0];
   return formatKeyLabel(key);
 }
 
