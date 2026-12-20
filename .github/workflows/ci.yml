@@ -1,0 +1,299 @@
+name: CI
+
+# パブリックリポジトリ（ynaoak/shirube-filer）用の CI テンプレート。
+# 開発リポジトリ（shirube-filer-dev）の scripts/release-public.ps1 が
+# scripts/public-repo/.github を丸ごとコピーして公開側へ出力する。
+# PR（例: release/vX.Y.Z の PR）と main への push で実行される。
+# パブリック側は直接編集しない（リリースのたびに全置換されるため）。
+# 開発側の同等チェックは scripts/local-ci.sh で行う。
+
+# PR と main への push で型チェック・ビルド・Rust コンパイルを検証する。
+# （release.yml はタグ専用。こちらは日常の回帰検出用。Linux のみ＝パブリックは無料枠）
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+# 同一 PR/ブランチで新しい push があれば進行中の実行をキャンセル（無料枠の節約）
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  web:
+    name: Frontend typecheck & build
+    if: ${{ !github.event.repository.private }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: desktop/pnpm-lock.yaml
+
+      - name: Install dependencies
+        working-directory: desktop
+        run: pnpm install --frozen-lockfile
+
+      # package.json / tauri.conf.json / Cargo.toml の version 不一致を検出。
+      # （以前 @tauri-apps/api と Rust crate のズレでハマったため、3 ファイルの整合を担保）
+      - name: Check version consistency
+        run: |
+          PKG=$(node -p "require('./desktop/package.json').version")
+          TAURI=$(node -p "require('./desktop/src-tauri/tauri.conf.json').version")
+          CARGO=$(grep -m1 '^version' desktop/src-tauri/Cargo.toml | sed -E 's/version *= *"([^"]+)"/\1/')
+          echo "package.json=$PKG  tauri.conf.json=$TAURI  Cargo.toml=$CARGO"
+          if [ "$PKG" != "$TAURI" ] || [ "$PKG" != "$CARGO" ]; then
+            echo "::error::version mismatch across package.json / tauri.conf.json / Cargo.toml"
+            exit 1
+          fi
+
+      - name: Typecheck & build (tsc + vite)
+        working-directory: desktop
+        run: pnpm build
+        env:
+          # Monaco を含む大きめのビルドで Node 既定(~2GB)を超え OOM するため引き上げる
+          NODE_OPTIONS: --max-old-space-size=4096
+
+      - name: Unit tests (vitest)
+        working-directory: desktop
+        run: pnpm test
+
+  tauri:
+    name: Rust check (Linux)
+    if: ${{ !github.event.repository.private }}
+    runs-on: ubuntu-22.04
+    # 組み込みローカル LLM（llama.cpp / ggml）の x86_64 向け CPU 命令を x86-64-v3（AVX2・FMA・F16C・BMI2。
+    # 2013 年頃以降の CPU）に固定する。llama-cpp-sys-2 は GGML_NATIVE=OFF でビルドし、ggml の CMake 既定は
+    # ネイティブビルドなら AVX2 等を有効にするが、クロスビルドや SOURCE_DATE_EPOCH 指定時は SSE のみになり
+    # CPU 推論が数倍遅くなる。ランナーの条件に依らず配布物の命令セットを揃えるため明示する。
+    # 実行時に命令を選ぶ GGML_CPU_ALL_VARIANTS は GGML_BACKEND_DL（バックエンドを別 DLL で同梱）が必須で、
+    # 静的リンクの配布物に向かないため使わない。
+    # 命令が足りない CPU ではアプリ側（local_llm/engine.rs）がモデルを読む前に検出して案内を出す。
+    # 配布ビルド（release.yml）と同じ設定で C++ 側もコンパイルできることをここで確かめる。
+    # ggml の CPU バックエンドだけに効き（アプリ本体の Rust コードは従来どおり）、aarch64 では無視される。
+    env:
+      GGML_SSE42: "ON"
+      GGML_AVX: "ON"
+      GGML_AVX2: "ON"
+      GGML_FMA: "ON"
+      GGML_F16C: "ON"
+      GGML_BMI2: "ON"
+    steps:
+      - uses: actions/checkout@v4
+
+      # Tauri v2 のシステム依存（WebKitGTK 4.1 / GTK / D-Bus 等）と、組み込みローカル LLM の
+      # llama.cpp ビルド用（cmake・clang / libclang-dev は llama-cpp-sys-2 の CMake ビルドと bindgen 用）
+      - name: Install Linux dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            cmake \
+            clang \
+            libclang-dev \
+            libwebkit2gtk-4.1-dev \
+            librsvg2-dev \
+            patchelf \
+            build-essential \
+            file \
+            libssl-dev \
+            libgtk-3-dev \
+            libayatana-appindicator3-dev \
+            libdbus-1-dev
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: desktop/pnpm-lock.yaml
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: "./desktop/src-tauri -> target"
+
+      - name: Install dependencies
+        working-directory: desktop
+        run: pnpm install --frozen-lockfile
+
+      # generate_context! が dist のアセットを埋め込むため、先にフロントをビルドする
+      - name: Build frontend
+        working-directory: desktop
+        run: pnpm build
+        env:
+          NODE_OPTIONS: --max-old-space-size=4096
+
+      - name: cargo check
+        run: cargo check --manifest-path desktop/src-tauri/Cargo.toml
+
+  licenses:
+    name: License check (cargo-deny)
+    if: ${{ !github.event.repository.private }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # GPL/AGPL 等の強コピーレフト混入を検知する（許可リストは deny.toml）。
+      # コンパイル不要・プリビルドバイナリのため軽量。
+      - name: Install cargo-deny
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny
+
+      - name: cargo-deny (licenses)
+        run: cargo deny --manifest-path desktop/src-tauri/Cargo.toml check licenses
+
+  # 第三者ライセンス表記（THIRD-PARTY-NOTICES）を再生成し、コミット済みが最新かを検査する。
+  # JS 側は license-checker をバージョン固定で再生成でき決定的なのでブロッキング。
+  # Rust 側は cargo-about のバージョン差で表記が揺れ得るため参考情報（非ブロッキング）。
+  notices:
+    name: Third-party notices (freshness)
+    if: ${{ !github.event.repository.private }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: desktop/pnpm-lock.yaml
+
+      - name: Install dependencies
+        working-directory: desktop
+        run: pnpm install --frozen-lockfile
+
+      # cargo-about は cargo metadata を使うため Rust ツールチェインが必要（コンパイルは不要）。
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: "./desktop/src-tauri -> target"
+
+      - name: Install cargo-about
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-about
+
+      # JS 依存の表記を再生成（バージョン固定で出力を安定化）。
+      - name: Regenerate web notices
+        working-directory: desktop
+        run: pnpm dlx license-checker-rseidelsohn@5.0.1 --production --markdown --out THIRD-PARTY-NOTICES-web.md
+
+      # 決定的なのでブロッキング: ドリフトがあれば失敗させる（公開側は開発側から生成されるため、開発リポジトリで再生成する）。
+      - name: Verify web notices are up to date
+        run: |
+          if ! git diff --quiet -- desktop/THIRD-PARTY-NOTICES-web.md; then
+            echo "::error::desktop/THIRD-PARTY-NOTICES-web.md is out of date — regenerate notices in the dev repo (run 'make notices' in shirube-filer-dev)."
+            git --no-pager diff -- desktop/THIRD-PARTY-NOTICES-web.md
+            exit 1
+          fi
+          echo "web notices are up to date"
+
+      # Rust クレートの表記を再生成しドリフトを警告（cargo-about のバージョン差を許容するため非ブロッキング）。
+      - name: Regenerate & check Rust notices (advisory)
+        continue-on-error: true
+        run: |
+          (cd desktop/src-tauri && cargo about generate -c about.toml about.hbs -o ../THIRD-PARTY-NOTICES-rust.md)
+          if ! git diff --quiet -- desktop/THIRD-PARTY-NOTICES-rust.md; then
+            echo "::warning::desktop/THIRD-PARTY-NOTICES-rust.md differs from the generated output — run 'make notices' in shirube-filer-dev if dependencies changed."
+            git --no-pager diff --stat -- desktop/THIRD-PARTY-NOTICES-rust.md
+          else
+            echo "Rust notices are up to date"
+          fi
+
+      # 再生成した表記をアーティファクト化（ドリフト時に開発者がそのまま採用できる）。
+      # Rust 側のドリフトは非ブロッキング（ジョブは成功のまま）なので、
+      # failure() では拾えない。毎回上げる代わりに、容量超過でジョブを
+      # 落とさないようにする。
+      - name: Upload regenerated notices
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: third-party-notices
+          path: |
+            desktop/THIRD-PARTY-NOTICES-web.md
+            desktop/THIRD-PARTY-NOTICES-rust.md
+          if-no-files-found: warn
+
+  e2e:
+    name: E2E (Playwright, Chromium)
+    if: ${{ !github.event.repository.private }}
+    # ubuntu-latest（26.04）は Playwright 1.59 が Chromium 未対応で install が失敗するため、24.04 に固定する。
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: desktop/pnpm-lock.yaml
+
+      - name: Install dependencies
+        working-directory: desktop
+        run: pnpm install --frozen-lockfile
+
+      # Tauri バックエンドは使わず、vite フロントを Chromium で起動し invoke をモックする。
+      - name: Install Playwright Chromium
+        working-directory: desktop
+        run: pnpm exec playwright install --with-deps chromium
+
+      # playwright.config には webkit プロジェクトもあるが（macOS の WKWebView 差の
+      # ローカル検証用）、このジョブは Chromium しかインストールしていないため
+      # 実行対象を chromium プロジェクトに限定する。
+      - name: Run e2e (Playwright)
+        working-directory: desktop
+        run: pnpm test:e2e --project=chromium
+        env:
+          NODE_OPTIONS: --max-old-space-size=4096
+
+      # レポートは落ちたときだけ残す。成功したランでも毎回上げていたため
+      # ストレージ容量を食い潰し、テストが全部通っているのに
+      # "Artifact storage quota has been hit" でジョブが赤くなっていた。
+      # アップロードの失敗でジョブを落とさないのは、このジョブの目的が
+      # E2E を通すことであってレポートの保存ではないため。
+      - name: Upload Playwright report
+        if: ${{ failure() }}
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report
+          path: desktop/e2e/reports
+          retention-days: 7
+          if-no-files-found: ignore
