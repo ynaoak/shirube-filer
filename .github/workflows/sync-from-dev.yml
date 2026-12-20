@@ -1,0 +1,155 @@
+name: Sync from dev
+
+# 開発リポジトリ（ynaoak/shirube-filer-dev, private）の main でバージョンが上がったら、
+# dev にリリースタグを打ち、ホワイトリストのソースをこのリポジトリへ反映してタグを push する
+# （タグ push で release.yml が全 OS をビルドして Release を公開する）。
+# 実体は dev の scripts/release-public.sh。
+#
+# なぜ public 側で動かすか:
+#   dev は private で Actions の課金枠が使えないため。public リポジトリの Actions は無料。
+#
+# このファイルはテンプレート:
+#   dev の scripts/public-repo/.github/workflows/sync-from-dev.yml が正。リリースのたびに
+#   .github ごと全置換されるので、public を直接編集しない（編集は dev 側で行う）。
+#
+# トリガー:
+#   - schedule（毎時 23 分）: dev の version bump をマージしたら、最大 1 時間ほどでリリースが始まる。
+#     両リポジトリにタグがあれば何もせず終了する（軽い API 確認のみ）。
+#   - workflow_dispatch: Actions の "Run workflow" で即時実行。
+#   pull_request 系のトリガーは付けない（Secret をフォークの PR から参照させないため）。
+#   ログは公開されるので、ソースの内容は出力しない。
+#
+# 必要な Secret: RELEASE_TOKEN（このリポジトリの Actions secrets）
+#   dev と public の両方 (ynaoak/shirube-filer-dev, ynaoak/shirube-filer) を対象にした
+#   fine-grained PAT 1 本。権限:
+#     Contents: read/write         dev の読み取り・タグ push、public の push・タグ push
+#     Pull requests: read/write    public のリリース PR の作成・マージ
+#     Workflows: read/write        同期で .github/workflows を置き換えるため必須
+#     Secrets: read（任意）        署名鍵 Secrets の事前検査用。無ければ警告のみで続行
+#   public のタグを PAT で push するので release.yml が起動する
+#   （GITHUB_TOKEN で push したタグは他のワークフローを起動しない）。
+#   public の main にブランチ保護（必須チェック等）を掛けていると、API での PR マージが失敗することがある。
+#
+# 手動フォールバック: dev で scripts/release-public.sh <X.Y.Z>（Windows は release-public.ps1）。
+# 設計メモ: dev の docs/work-notes/release-public.md
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "23 * * * *"
+
+# 同期の二重実行を避ける（キャンセルせず順番に実行）
+concurrency:
+  group: sync-from-dev
+  cancel-in-progress: false
+
+# 書き込みはすべて RELEASE_TOKEN（PAT）経由。GITHUB_TOKEN には読み取りしか与えない。
+permissions:
+  contents: read
+
+jobs:
+  sync:
+    name: Tag dev and sync to this repo
+    # フォークでは動かさない
+    if: ${{ github.repository == 'ynaoak/shirube-filer' }}
+    runs-on: ubuntu-latest
+    env:
+      DEV_REPO: ynaoak/shirube-filer-dev
+      PUBLIC_REPO: ynaoak/shirube-filer
+    steps:
+      - name: Check RELEASE_TOKEN
+        env:
+          RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+        run: |
+          if [ -z "$RELEASE_TOKEN" ]; then
+            echo "::error::Secret RELEASE_TOKEN が未設定です。dev と public の Contents / Pull requests / Workflows を read/write できる fine-grained PAT を、このリポジトリの Actions secrets に登録してください（このファイルの冒頭コメント参照）。"
+            exit 1
+          fi
+
+      # 軽量な早期終了: dev main の version を REST で読み、両リポジトリにタグがあれば何もしない
+      - name: Detect pending release
+        id: detect
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+        run: |
+          set -euo pipefail
+          VERSION="$(gh api "repos/$DEV_REPO/contents/apps/desktop/package.json?ref=main" \
+            -H 'Accept: application/vnd.github.raw' --jq '.version')"
+          if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::dev main の version が不正です（X.Y.Z 形式ではありません）"
+            exit 1
+          fi
+          # タグ ref の有無: 200 → あり / 404 → なし / その他 → エラー
+          has_tag() {
+            local out
+            if out="$(gh api "repos/$1/git/ref/tags/v$VERSION" 2>&1)"; then
+              return 0
+            fi
+            if printf '%s' "$out" | grep -q 'HTTP 404'; then
+              return 1
+            fi
+            echo "::error::タグ確認に失敗しました ($1)"
+            exit 1
+          }
+          DEV_TAG=0; PUB_TAG=0
+          has_tag "$DEV_REPO" && DEV_TAG=1
+          has_tag "$PUBLIC_REPO" && PUB_TAG=1
+          if [ "$DEV_TAG" = 1 ] && [ "$PUB_TAG" = 1 ]; then
+            DECISION=skip
+          else
+            DECISION=release
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "decision=$DECISION" >> "$GITHUB_OUTPUT"
+          echo "version: $VERSION / decision: $DECISION"
+
+      - name: Checkout dev
+        if: ${{ steps.detect.outputs.decision == 'release' }}
+        uses: actions/checkout@v4
+        with:
+          repository: ynaoak/shirube-filer-dev
+          ref: main
+          token: ${{ secrets.RELEASE_TOKEN }}
+          # タグ・履歴を使うため全履歴を取得する
+          fetch-depth: 0
+          path: dev
+
+      - name: Setup pnpm
+        if: ${{ steps.detect.outputs.decision == 'release' }}
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Setup Node
+        if: ${{ steps.detect.outputs.decision == 'release' }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      # --skip-if-tagged: 直前に別の実行が済ませていれば何もしない（冪等）。
+      # dev のタグ push は checkout が保存した PAT、public 側は PUBLIC_REPO_TOKEN を使う。
+      - name: Release
+        if: ${{ steps.detect.outputs.decision == 'release' }}
+        env:
+          PUBLIC_REPO_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+          GH_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+          VERSION: ${{ steps.detect.outputs.version }}
+        working-directory: dev
+        run: scripts/release-public.sh "$VERSION" --skip-if-tagged
+
+      - name: Summary
+        if: ${{ always() && steps.detect.outputs.version != '' }}
+        env:
+          VERSION: ${{ steps.detect.outputs.version }}
+          DECISION: ${{ steps.detect.outputs.decision }}
+        run: |
+          {
+            echo "## Sync from dev: v${VERSION}"
+            echo ""
+            if [ "$DECISION" = skip ]; then
+              echo "- v${VERSION} は dev・public の両方にタグがあるため、何もしませんでした"
+            else
+              echo "- [release ワークフロー](https://github.com/${PUBLIC_REPO}/actions/workflows/release.yml)"
+              echo "- [Release ページ](https://github.com/${PUBLIC_REPO}/releases/tag/v${VERSION})（全 OS のビルド完了後に公開）"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
