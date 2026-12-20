@@ -177,6 +177,8 @@ export default function FileList({ paneId, tab, onSelectFile }: Props) {
   const [rubberBand, setRubberBand] = useState<{ x1: number; y1: number; x2: number; y2: number } | null>(null);
   const rubberBandStartRef = useRef<{ x: number; y: number; containerRect: DOMRect } | null>(null);
   const gridContainerRef = useRef<HTMLDivElement | null>(null);
+  // グリッド（サムネイル／一覧）表示のリストボックス。列数の取得とスクロール追従に使う。
+  const gridListRef = useRef<HTMLDivElement | null>(null);
   // グリッドのスクロール親（サムネイルの IntersectionObserver の root）。
   // 初回描画で null にならないよう state でも保持する。
   const [gridScrollEl, setGridScrollEl] = useState<HTMLDivElement | null>(null);
@@ -409,7 +411,13 @@ export default function FileList({ paneId, tab, onSelectFile }: Props) {
 
   useEffect(() => {
     if (focusedIndex >= 0 && focusedIndex < displayEntries.length) {
-      virtualizer.scrollToIndex(focusedIndex, { align: "auto" });
+      if (viewMode !== "details") {
+        // グリッド表示は仮想化していないので、タイルを直接スクロールで見える位置へ。
+        const tile = gridListRef.current?.querySelectorAll<HTMLElement>("[data-grid-item]")[focusedIndex];
+        tile?.scrollIntoView({ block: "nearest" });
+      } else {
+        virtualizer.scrollToIndex(focusedIndex, { align: "auto" });
+      }
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [focusedIndex]);
@@ -1177,6 +1185,14 @@ export default function FileList({ paneId, tab, onSelectFile }: Props) {
       addBookmark(target).catch((e) => console.error("[addBookmark]", e));
     },
     onQuickJump: handleQuickJump,
+    // 計算済みスタイルの grid-template-columns は auto-fill が px の列挙に解決される。
+    getGridColumns: () => {
+      if (viewMode === "details") return 0;
+      const el = gridListRef.current;
+      if (!el) return 0;
+      const tpl = getComputedStyle(el).gridTemplateColumns;
+      return tpl && tpl !== "none" ? tpl.trim().split(/\s+/).length : 0;
+    },
     onCopyToOtherPane: compareEnabled ? async (paths) => {
       const otherEntries = Array.from(paneEntries.entries()).find(([id]) => id !== paneId)?.[1];
       if (!otherEntries || otherEntries.length === 0) return;
@@ -2106,6 +2122,7 @@ export default function FileList({ paneId, tab, onSelectFile }: Props) {
             </div>
           ) : (
             <div
+              ref={gridListRef}
               role="listbox"
               aria-multiselectable="true"
               aria-label={t("fileList.fileListLabel", "ファイル一覧")}

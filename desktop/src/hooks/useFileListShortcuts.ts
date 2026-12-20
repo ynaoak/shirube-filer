@@ -1,6 +1,7 @@
 import { useCallback } from "react";
 import { useKeybindings, matchBinding } from "../store/keybindingStore";
 import { FileEntry } from "../types/fs";
+import { nextGridIndex } from "./gridNavigation";
 
 type Params = {
   entries: FileEntry[];
@@ -24,6 +25,8 @@ type Params = {
   onQuickJump: (char: string) => void;
   onCopyToOtherPane?: (paths: string[]) => void;
   onMoveToOtherPane?: (paths: string[]) => void;
+  /** グリッド（サムネイル／一覧）表示の現在の列数。詳細表示など非グリッドのときは 0。 */
+  getGridColumns?: () => number;
 };
 
 export function useFileListShortcuts({
@@ -48,6 +51,7 @@ export function useFileListShortcuts({
   onQuickJump,
   onCopyToOtherPane,
   onMoveToOtherPane,
+  getGridColumns,
 }: Params) {
   const { bindings } = useKeybindings();
 
@@ -57,19 +61,41 @@ export function useFileListShortcuts({
 
       const focused = entries[focusedIndex] ?? null;
 
-      if (matchBinding(bindings, e, "file.selectUp")) {
-        e.preventDefault();
-        const next = Math.max(0, focusedIndex - 1);
+      // グリッド表示のときは列数を考慮して移動する（0 なら詳細表示 = 従来どおり）。
+      const cols = getGridColumns?.() ?? 0;
+      const gridMode = cols >= 1;
+
+      const moveTo = (next: number) => {
         setFocusedIndex(next);
         if (entries[next]) setSelected(new Set([entries[next].path]));
+      };
+
+      if (matchBinding(bindings, e, "file.selectUp")) {
+        e.preventDefault();
+        const next = gridMode
+          ? nextGridIndex(focusedIndex, "up", cols, entries.length)
+          : Math.max(0, focusedIndex - 1);
+        moveTo(next);
         return;
       }
 
       if (matchBinding(bindings, e, "file.selectDown")) {
         e.preventDefault();
-        const next = Math.min(entries.length - 1, focusedIndex + 1);
-        setFocusedIndex(next);
-        if (entries[next]) setSelected(new Set([entries[next].path]));
+        const next = gridMode
+          ? nextGridIndex(focusedIndex, "down", cols, entries.length)
+          : Math.min(entries.length - 1, focusedIndex + 1);
+        moveTo(next);
+        return;
+      }
+
+      // グリッド表示: 左右キーで前後の項目へ（修飾キー付きは対象外）
+      if (
+        gridMode &&
+        (e.key === "ArrowLeft" || e.key === "ArrowRight") &&
+        !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey
+      ) {
+        e.preventDefault();
+        moveTo(nextGridIndex(focusedIndex, e.key === "ArrowLeft" ? "left" : "right", cols, entries.length));
         return;
       }
 
@@ -179,7 +205,7 @@ export function useFileListShortcuts({
       setFocusedIndex, setSelected,
       onOpen, onNavigateUp, onRename, onDelete, onCopy, onCut, onPaste,
       onFocusSearch, onRefresh, onShowProperties, onCopyPath, onRevealInExplorer, onAddBookmark, onQuickJump,
-      onCopyToOtherPane, onMoveToOtherPane,
+      onCopyToOtherPane, onMoveToOtherPane, getGridColumns,
     ]
   );
 
