@@ -248,7 +248,8 @@ jobs:
   e2e:
     name: E2E (Playwright, Chromium)
     if: ${{ !github.event.repository.private }}
-    runs-on: ubuntu-latest
+    # ubuntu-latest（26.04）は Playwright 1.59 が Chromium 未対応で install が失敗するため、24.04 に固定する。
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
 
