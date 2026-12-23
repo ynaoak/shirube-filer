@@ -173,6 +173,174 @@ pub async fn read_dir(path: String) -> Result<ReadDirResult, String> {
         .map_err(|e| e.to_string())?
 }
 
+/// メタデータ（取得できた場合）から `FileEntry` を組み立てる。
+/// `std::fs::DirEntry` に依存しないので、通常経路とハンドル列挙のフォールバックの両方で使う。
+fn build_file_entry(
+    name: String,
+    full_path: &Path,
+    file_type: Option<std::fs::FileType>,
+    metadata: Option<std::fs::Metadata>,
+) -> FileEntry {
+    let is_dir = file_type.as_ref().map(|t| t.is_dir()).unwrap_or(false);
+    let is_symlink = file_type.as_ref().map(|t| t.is_symlink()).unwrap_or(false);
+    let size = metadata.as_ref().map(|m| m.len()).unwrap_or(0);
+    let modified = metadata.as_ref().and_then(|m| {
+        m.modified()
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_secs())
+    });
+    let created = metadata.as_ref().and_then(|m| {
+        m.created()
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_secs())
+    });
+    let permissions = metadata.as_ref().and_then(permissions_string);
+    let extension = Path::new(&name)
+        .extension()
+        .map(|e| e.to_string_lossy().to_string());
+    let is_hidden = is_hidden_by_metadata(&name, metadata.as_ref());
+
+    FileEntry {
+        path: full_path.to_string_lossy().to_string(),
+        name,
+        is_dir,
+        is_symlink,
+        is_hidden,
+        size,
+        modified,
+        extension,
+        created,
+        permissions,
+    }
+}
+
+/// 名前とメタデータから隠しファイル判定を行う（`is_hidden_entry` と同じ規則）。
+fn is_hidden_by_metadata(name: &str, metadata: Option<&std::fs::Metadata>) -> bool {
+    #[cfg(not(windows))]
+    {
+        let _ = metadata;
+        name.starts_with('.')
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
+        match metadata {
+            Some(meta) => meta.file_attributes() & FILE_ATTRIBUTE_HIDDEN != 0,
+            None => name.starts_with('.'),
+        }
+    }
+}
+
+/// Windows 限定のフォールバック列挙。
+///
+/// Rust 標準の `fs::read_dir` は `FindFirstFileExW` が ERROR_FILE_NOT_FOUND を返すと
+/// エラーにせず空のイテレータを返す（rust-lang/rust#120040）。WSL の 9P リダイレクタ
+/// （\\wsl.localhost\...）は中身のあるフォルダでもこれを返すことがあり、一覧が空になる。
+/// そこでディレクトリハンドルを開き、GetFileInformationByHandleEx で名前だけを列挙し直す。
+#[cfg(windows)]
+fn read_dir_names_by_handle(dir: &Path) -> std::io::Result<Vec<String>> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::{CloseHandle, ERROR_NO_MORE_FILES};
+    use windows::Win32::Storage::FileSystem::{
+        CreateFileW, FileFullDirectoryInfo, FileFullDirectoryRestartInfo,
+        GetFileInformationByHandleEx, FILE_ACCESS_RIGHTS, FILE_FLAG_BACKUP_SEMANTICS,
+        FILE_FULL_DIR_INFO, FILE_LIST_DIRECTORY, FILE_SHARE_DELETE, FILE_SHARE_READ,
+        FILE_SHARE_WRITE, OPEN_EXISTING,
+    };
+
+    let wide: Vec<u16> = dir.as_os_str().encode_wide().chain(Some(0)).collect();
+    let access: FILE_ACCESS_RIGHTS = FILE_LIST_DIRECTORY;
+    // SAFETY: wide は NUL 終端済みで、呼び出しの間だけ生存する。
+    let handle = unsafe {
+        CreateFileW(
+            PCWSTR(wide.as_ptr()),
+            access.0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            None,
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS,
+            None,
+        )
+    }
+    .map_err(|e| std::io::Error::other(e.to_string()))?;
+
+    // FILE_FULL_DIR_INFO は 8 バイト境界を要求するため u64 の配列で確保する。
+    let mut buf = vec![0u64; 64 * 1024 / 8];
+    let buf_bytes = (buf.len() * 8) as u32;
+    let mut names = Vec::new();
+    let mut restart = true;
+    let result = loop {
+        let class = if restart {
+            FileFullDirectoryRestartInfo
+        } else {
+            FileFullDirectoryInfo
+        };
+        restart = false;
+        // SAFETY: buf は buf_bytes バイトの有効なバッファ。
+        let res = unsafe {
+            GetFileInformationByHandleEx(handle, class, buf.as_mut_ptr() as *mut _, buf_bytes)
+        };
+        if let Err(e) = res {
+            // 列挙の終端は ERROR_NO_MORE_FILES で通知される。
+            if e.code() == ERROR_NO_MORE_FILES.to_hresult() {
+                break Ok(());
+            }
+            break Err(std::io::Error::other(e.to_string()));
+        }
+        let base = buf.as_ptr() as *const u8;
+        let mut offset = 0usize;
+        loop {
+            // SAFETY: カーネルが書き込んだレコード列を NextEntryOffset で辿る。
+            // FileName は可変長なので、構造体のフィールド経由ではなく生ポインタで読む。
+            unsafe {
+                let rec = base.add(offset) as *const FILE_FULL_DIR_INFO;
+                let name_len = (*rec).FileNameLength as usize / 2;
+                let name_ptr = std::ptr::addr_of!((*rec).FileName) as *const u16;
+                let name_u16 = std::slice::from_raw_parts(name_ptr, name_len);
+                let name = String::from_utf16_lossy(name_u16);
+                if name != "." && name != ".." {
+                    names.push(name);
+                }
+                let next = (*rec).NextEntryOffset as usize;
+                if next == 0 {
+                    break;
+                }
+                offset += next;
+            }
+        }
+    };
+    // SAFETY: handle は CreateFileW が返した有効なハンドル。
+    unsafe {
+        let _ = CloseHandle(handle);
+    }
+    result.map(|_| names)
+}
+
+/// 通常経路（`std::fs::read_dir`）が空を返したときの再列挙（Windows のみ）。
+#[cfg(windows)]
+fn read_dir_fallback_entries(dir_path: &Path) -> Vec<FileEntry> {
+    let names = match read_dir_names_by_handle(dir_path) {
+        Ok(n) => n,
+        Err(_) => return Vec::new(),
+    };
+    names
+        .into_par_iter()
+        .map(|name| {
+            let full = dir_path.join(&name);
+            let sym = std::fs::symlink_metadata(&full).ok();
+            let file_type = sym.as_ref().map(|m| m.file_type());
+            // DirEntry::metadata() 相当（シンボリックリンクは追跡せずリンク自体）。
+            // 取れなければ追跡して再取得する。
+            let metadata = sym.or_else(|| std::fs::metadata(&full).ok());
+            build_file_entry(name, &full, file_type, metadata)
+        })
+        .collect()
+}
+
 fn read_dir_blocking(path: String) -> Result<ReadDirResult, String> {
     // MTP（スマホ等ポータブルデバイス）の仮想パスは WPD 経由で列挙する。
     if crate::mtp_commands::is_mtp_path(&path) {
@@ -188,57 +356,41 @@ fn read_dir_blocking(path: String) -> Result<ReadDirResult, String> {
         PathBuf::from(&path)
     };
 
-    // ディレクトリエントリをまず収集（イテレータはシリアルで消費する必要がある）
+    // ディレクトリエントリをまず収集（イテレータはシリアルで消費する必要がある）。
+    // 個々のエントリのエラーは無視して列挙を続ける。
     let raw_entries: Vec<std::fs::DirEntry> = std::fs::read_dir(&dir_path)
         .map_err(|e| e.to_string())?
         .filter_map(|res| res.ok())
         .collect();
 
     // メタデータ取得を rayon で並列化（syscall を並列実行）
-    let entries: Vec<FileEntry> = raw_entries
+    let mut entries: Vec<FileEntry> = raw_entries
         .into_par_iter()
         .map(|entry| {
             let metadata = entry.metadata().ok();
             let file_type = entry.file_type().ok();
-            let is_dir = file_type.as_ref().map(|t| t.is_dir()).unwrap_or(false);
-            let is_symlink = file_type.as_ref().map(|t| t.is_symlink()).unwrap_or(false);
-            let size = metadata.as_ref().map(|m| m.len()).unwrap_or(0);
-            let modified = metadata.as_ref().and_then(|m| {
-                m.modified()
-                    .ok()
-                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                    .map(|d| d.as_secs())
-            });
-            let created = metadata.as_ref().and_then(|m| {
-                m.created()
-                    .ok()
-                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                    .map(|d| d.as_secs())
-            });
-            let permissions = metadata.as_ref().and_then(permissions_string);
             let name = entry.file_name().to_string_lossy().to_string();
-            let extension = Path::new(&name)
-                .extension()
-                .map(|e| e.to_string_lossy().to_string());
-            let is_hidden = is_hidden_entry(&name, &entry);
-
-            FileEntry {
-                path: entry.path().to_string_lossy().to_string(),
-                name,
-                is_dir,
-                is_symlink,
-                is_hidden,
-                size,
-                modified,
-                extension,
-                created,
-                permissions,
-            }
+            build_file_entry(name, &entry.path(), file_type, metadata)
         })
         .collect();
 
+    // Windows: 標準ライブラリは ERROR_FILE_NOT_FOUND を空一覧として握りつぶすため、
+    // WSL（\\wsl.localhost）などで中身があっても 0 件になることがある。
+    // 0 件のときだけハンドル経由で再列挙する。
+    #[cfg(windows)]
+    if entries.is_empty() {
+        entries = read_dir_fallback_entries(&dir_path);
+    }
+
+    // それでも 0 件なら、パスの誤りやアクセス不可を黙って空表示にしないよう確認する。
+    if entries.is_empty() {
+        let meta = std::fs::metadata(&dir_path).map_err(|e| e.to_string())?;
+        if !meta.is_dir() {
+            return Err(format!("フォルダではありません: {}", path));
+        }
+    }
+
     // ディレクトリ優先でソート
-    let mut entries = entries;
     entries.sort_by(|a, b| match (a.is_dir, b.is_dir) {
         (true, false) => std::cmp::Ordering::Less,
         (false, true) => std::cmp::Ordering::Greater,
@@ -1595,6 +1747,33 @@ mod tests {
         assert_eq!(permissions_string(&meta).as_deref(), Some("rw-r--r--"));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn read_dir_blocking_missing_dir_is_err() {
+        let dir = std::env::temp_dir().join(format!("kf-rd-missing-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(super::read_dir_blocking(dir.to_string_lossy().to_string()).is_err());
+    }
+
+    #[test]
+    fn read_dir_blocking_empty_dir_is_ok_with_no_entries() {
+        let dir = std::env::temp_dir().join(format!("kf-rd-empty-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let res = super::read_dir_blocking(dir.to_string_lossy().to_string());
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(res.unwrap().entries.len(), 0);
+    }
+
+    #[test]
+    fn read_dir_blocking_file_path_is_err() {
+        let dir = std::env::temp_dir().join(format!("kf-rd-file-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("f.txt");
+        std::fs::write(&file, b"x").unwrap();
+        let res = super::read_dir_blocking(file.to_string_lossy().to_string());
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(res.is_err());
     }
 
     use super::{compare_dirs_core, disk_usage_core, grep_core};
