@@ -1,3 +1,4 @@
+import { confirmDialog } from "../../lib/confirmDialog";
 import { useState, useEffect, useCallback } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { useTranslation } from "react-i18next";
@@ -83,7 +84,8 @@ export default function TrashBrowser() {
   };
 
   const purge = async (paths: string[]) => {
-    if (!confirm(t("trashBrowser.confirmDeletePermanent", { count: paths.length }))) return;
+    const message = t("trashBrowser.confirmDeletePermanent", { count: paths.length });
+    if (!(await confirmDialog({ message, danger: true }))) return;
     setBusy(true);
     const errors: string[] = [];
     for (const p of paths) {
@@ -99,7 +101,7 @@ export default function TrashBrowser() {
   };
 
   const emptyTrash = async () => {
-    if (!confirm(t("trashBrowser.confirmEmpty"))) return;
+    if (!(await confirmDialog({ message: t("trashBrowser.confirmEmpty"), danger: true }))) return;
     setBusy(true);
     try {
       await invoke("empty_trash");

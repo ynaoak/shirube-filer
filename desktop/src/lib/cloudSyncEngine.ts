@@ -2,7 +2,8 @@
  * クラウド同期エンジン。
  * - ダウンロード同期: リモート優先（リモートが新しいファイルをローカルへ）
  * - アップロード同期: ローカル優先（ローカルが新しいファイルをリモートへ）
- * - 削除の同期は行わない（データ消失リスクを避けるため MVP では対象外）
+ * - 削除の反映（任意）: クラウドで消えたものはローカルのゴミ箱へ。クラウド側の削除は
+ *   自動では行わず、利用者が確認してから confirmRemoteDeletes で行う
  * - 全ての Tauri invoke はここで一元的に呼び出す
  */
 import { invoke } from "@tauri-apps/api/core";
@@ -391,7 +392,16 @@ async function listRemoteAll(job: CloudSyncJob, recursive: boolean, token: strin
 // ── ローカルエントリ一覧 ─────────────────────────────────────────────
 type RawLocal = { name: string; path: string; isDir: boolean; size: number; modified: number | null };
 
-async function listLocalAll(rootPath: string, recursive: boolean): Promise<LocalEntry[]> {
+/**
+ * ローカルのファイルを列挙する。読めなかったフォルダを「空」とみなすと、削除の反映で
+ * リモートのファイルが消えるため、リモートを書き換えうる同期では失敗にする。
+ * ダウンロードのみなら消える恐れは無く、未作成のフォルダへの初回同期もあるので空とみなす。
+ */
+async function listLocalAll(job: CloudSyncJob, recursive: boolean): Promise<LocalEntry[]> {
+  const rootPath = job.localPath;
+  const writesRemote = job.syncMode !== "download";
+  // 空のパスは read_dir がホームフォルダとして扱うので通さない
+  if (!rootPath.trim()) throw new Error("ローカルフォルダが設定されていません。");
   type ReadDirResult = { path: string; entries: RawLocal[] };
   const out: LocalEntry[] = [];
   async function walk(dir: string, rel: string, depth: number): Promise<void> {
@@ -399,7 +409,8 @@ async function listLocalAll(rootPath: string, recursive: boolean): Promise<Local
     let res: ReadDirResult;
     try {
       res = await invoke<ReadDirResult>("read_dir", { path: dir });
-    } catch {
+    } catch (e) {
+      if (writesRemote && (depth === 0 || job.deletePropagation)) throw new Error(`${dir}: ${e}`);
       return;
     }
     for (const e of res.entries) {
@@ -658,7 +669,7 @@ export async function fetchDiffDetailed(
   const token = await getAccessToken(job);
   const [remote, local] = await Promise.all([
     listRemoteAll(job, recursive, token),
-    listLocalAll(job.localPath, recursive),
+    listLocalAll(job, recursive),
   ]);
   return { remote, local, diff: computeDiff(remote, local) };
 }
@@ -857,14 +868,15 @@ async function deleteLocal(path: string): Promise<void> {
 export type DeleteSyncResult = SyncResult & {
   /** 今回両側に存在するファイルの relPath（次回スナップショットに使う）。 */
   presentPaths: string[];
+  /** ローカルから消えたがクラウドに残っている、削除の確認待ちのファイル。 */
+  pendingRemoteDeletes: RemoteEntry[];
 };
 
 /**
- * 削除の双方向反映。スナップショット差分方式:
+ * 削除の反映。スナップショット差分方式:
  * - prevPaths（前回両側に存在）にあったファイルが、
- *   - 今回リモートから消えた → ローカル側も削除（ゴミ箱）
- *   - 今回ローカルから消えた → リモート側も削除
- * - download/upload モードでは消えた側の方向だけ反映（リモート削除はローカルへ、等）
+ *   - 今回リモートから消えた → ローカル側も削除（ゴミ箱。download / bidirectional のみ）
+ *   - 今回ローカルから消えた → 削除せず確認待ちとして返す（upload / bidirectional のみ）
  * 返り値の presentPaths は「今回 remote ∩ local」で、次回の prevPaths になる。
  */
 export async function deleteSync(
@@ -873,45 +885,54 @@ export async function deleteSync(
   local: LocalEntry[],
   prevPaths: string[],
 ): Promise<DeleteSyncResult> {
-  const result: DeleteSyncResult = { ok: 0, failed: 0, errors: [], presentPaths: [] };
+  const result: DeleteSyncResult = { ok: 0, failed: 0, errors: [], presentPaths: [], pendingRemoteDeletes: [] };
   const remoteMap = new Map(remote.map((e) => [e.relPath, e]));
-  const localSet = new Set(local.map((e) => [e.relPath, e] as const).map(([k]) => k));
   const localMap = new Map(local.map((e) => [e.relPath, e]));
-  const token = await getAccessToken(job);
 
   for (const rel of prevPaths) {
-    const inRemote = remoteMap.has(rel);
-    const inLocal = localSet.has(rel);
-    if (inRemote === inLocal) continue; // 両方在/両方無は対象外
-
-    try {
-      if (!inRemote && inLocal) {
-        // リモートから消えた → ローカルを削除（download / bidirectional のみ）
-        if (job.syncMode === "download" || job.syncMode === "bidirectional") {
-          await deleteLocal(localMap.get(rel)!.path);
-          result.ok++;
-          recordHistory(job, "deleteLocal", rel);
-        }
-      } else if (inRemote && !inLocal) {
-        // ローカルから消えた → リモートを削除（upload / bidirectional のみ）
-        if (job.syncMode === "upload" || job.syncMode === "bidirectional") {
-          await deleteRemote(job, remoteMap.get(rel)!, token);
-          result.ok++;
-          recordHistory(job, "deleteRemote", rel);
-        }
+    const r = remoteMap.get(rel);
+    const l = localMap.get(rel);
+    if (r && !l) {
+      if (job.syncMode !== "download") result.pendingRemoteDeletes.push(r);
+    } else if (!r && l && job.syncMode !== "upload") {
+      try {
+        await deleteLocal(l.path);
+        result.ok++;
+        recordHistory(job, "deleteLocal", rel);
+      } catch (e) {
+        result.failed++;
+        result.errors.push(`${rel}: ${e}`);
+        recordHistory(job, "deleteLocal", rel, e);
       }
-    } catch (e) {
-      result.failed++;
-      result.errors.push(`${rel}: ${e}`);
-      recordHistory(job, !inRemote && inLocal ? "deleteLocal" : "deleteRemote", rel, e);
     }
   }
 
   // 次回スナップショット = 今回両側に存在するもの
   for (const rel of remoteMap.keys()) {
-    if (localSet.has(rel)) result.presentPaths.push(rel);
+    if (localMap.has(rel)) result.presentPaths.push(rel);
   }
   return result;
+}
+
+/**
+ * ローカルフォルダが中身ごと入れ替わったように見えるか。前回のファイルがリモートには
+ * 残っているのにローカルには 1 つも無いのは、ドライブの取り外し・フォルダの作り直し・
+ * 指定先の間違いが考えられる。無関係なファイルがあることもあるので「空か」では判定しない。
+ */
+function looksEmptied(prevPaths: string[], remote: RemoteEntry[], local: LocalEntry[]): boolean {
+  const remoteSet = new Set(remote.map((e) => e.relPath));
+  const localSet = new Set(local.map((e) => e.relPath));
+  return prevPaths.some((p) => remoteSet.has(p)) && !prevPaths.some((p) => localSet.has(p));
+}
+
+function assertNotEmptied(job: CloudSyncJob, remote: RemoteEntry[], local: LocalEntry[]): void {
+  if (job.syncMode !== "download" && looksEmptied(job.lastSyncedPaths ?? [], remote, local)) {
+    throw new Error(
+      "同期を中止しました: 前回同期したファイルがローカルフォルダに 1 つもありません。" +
+        "フォルダやドライブの指定を確認してください。" +
+        "意図して削除した場合は、クラウド側でも削除してください。",
+    );
+  }
 }
 
 /**
@@ -920,7 +941,7 @@ export async function deleteSync(
  */
 export async function runAutoSync(
   job: CloudSyncJob,
-): Promise<SyncResult & { nextSnapshot?: string[] }> {
+): Promise<SyncResult & { nextSnapshot?: string[]; pendingRemoteDeletes: RemoteEntry[] }> {
   const { remote, local, diff } = await fetchDiffDetailed(job);
 
   // まず削除反映（コピー前に行う: 消えたファイルを誤って復元しないため）
@@ -928,14 +949,11 @@ export async function runAutoSync(
   let transferDiff = diff;
   if (job.deletePropagation) {
     const prevPaths = job.lastSyncedPaths ?? [];
+    assertNotEmptied(job, remote, local);
     delResult = await deleteSync(job, remote, local, prevPaths);
-    // 削除を反映したので、削除済みエントリを diff から除外して転送する。
-    // - bidirectional + remote 側削除 → ローカル削除済み。元 diff は upload 方向だが
-    //   ローカルファイルは既に無いので uploadSync が「存在しないファイル」エラーを出す。
-    // - bidirectional + local 側削除 → リモート削除済み。元 diff は download 方向だが
-    //   リモートが無くなったため downloadSync が 404 等で失敗する。
-    // どちらも prevPaths にあったエントリが「片側のみ存在」状態だったケースなので、
-    // prevPaths に入っていて今回 inRemote XOR inLocal なら除外。
+    // 前回両側にあって片側だけになったものは転送しない。
+    // - クラウドで削除 → ローカルは削除済みなので、アップロードすると失敗する
+    // - ローカルで削除 → 確認待ち。ダウンロードすると削除が取り消されてしまう
     const remoteSet = new Set(remote.map((e) => e.relPath));
     const localSet = new Set(local.map((e) => e.relPath));
     const deletedRels = new Set(
@@ -962,6 +980,9 @@ export async function runAutoSync(
     } catch {
       nextSnapshot = delResult?.presentPaths;
     }
+    // 確認待ちは、利用者が決めるまで記録に残す（落とすと次回は新規ファイル扱いになる）
+    const pending = delResult?.pendingRemoteDeletes ?? [];
+    nextSnapshot = [...new Set([...(nextSnapshot ?? []), ...pending.map((e) => e.relPath)])];
   }
 
   return {
@@ -969,7 +990,72 @@ export async function runAutoSync(
     failed: transfer.failed + (delResult?.failed ?? 0),
     errors: [...(delResult?.errors ?? []), ...transfer.errors],
     nextSnapshot,
+    pendingRemoteDeletes: delResult?.pendingRemoteDeletes ?? [],
   };
+}
+
+export type ConfirmDeleteResult = {
+  deleted: number;
+  skipped: number;
+  failed: number;
+  errors: string[];
+  /** 前回の同期記録から外す relPath。 */
+  dropPaths: string[];
+};
+
+/**
+ * 利用者が確認したクラウド側の削除を実行する（deleteRemote を呼ぶのはここだけ）。
+ * 確認を出した後に状況が変わりうるので両側を読み直し、見せたときのままのものだけを消す。
+ */
+export async function confirmRemoteDeletes(
+  job: CloudSyncJob,
+  entries: RemoteEntry[],
+): Promise<ConfirmDeleteResult> {
+  const result: ConfirmDeleteResult = { deleted: 0, skipped: 0, failed: 0, errors: [], dropPaths: [] };
+  if (!job.deletePropagation || job.syncMode === "download") {
+    return { ...result, skipped: entries.length };
+  }
+  const { remote, local } = await fetchDiffDetailed(job);
+  assertNotEmptied(job, remote, local);
+  const prev = new Set(job.lastSyncedPaths ?? []);
+  const localSet = new Set(local.map((e) => e.relPath));
+  const remoteMap = new Map(remote.map((e) => [e.relPath, e]));
+  const token = await getAccessToken(job);
+
+  for (const shown of entries) {
+    const rel = shown.relPath;
+    const now = remoteMap.get(rel);
+    const unchanged =
+      now?.remoteKey === shown.remoteKey && now.size === shown.size && now.lastModified === shown.lastModified;
+    if (!prev.has(rel) || localSet.has(rel) || !unchanged) {
+      result.skipped++;
+      continue;
+    }
+    try {
+      await deleteRemote(job, now, token);
+      result.deleted++;
+      result.dropPaths.push(rel);
+      recordHistory(job, "deleteRemote", rel);
+    } catch (e) {
+      result.failed++;
+      result.errors.push(`${rel}: ${e}`);
+      recordHistory(job, "deleteRemote", rel, e);
+    }
+  }
+  return result;
+}
+
+/**
+ * 同期の後で保存してよいスナップショット。同期中にローカルフォルダが変わった
+ * （移動への追従など）場合、今回の記録は古いフォルダのものなので保存しない。
+ * 保存すると、新しいフォルダに無いファイルが次回「削除された」と扱われる。
+ */
+export function syncedSnapshot(
+  started: CloudSyncJob,
+  current: CloudSyncJob | undefined,
+  snapshot: string[] | undefined,
+): string[] | undefined {
+  return current?.localPath === started.localPath ? snapshot : undefined;
 }
 
 // ── 手動ファイル転送（クライアント風ブラウズ） ─────────────────────────

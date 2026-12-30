@@ -36,6 +36,7 @@ import { ThemeId, THEME_MAP } from "./store/themeStore";
 import { applyTheme } from "./components/providers/ThemeProvider";
 import { loadSettingsFromFile } from "./store/uiSettingsStore";
 import { SyncProvider_ } from "./store/syncStore";
+import { startWindowSync } from "./lib/windowSync";
 
 // Apply theme before React renders to prevent flash
 const savedId = (localStorage.getItem("shirube-theme") as ThemeId) ?? "shirube-dark";
@@ -47,6 +48,9 @@ if (THEME_MAP[savedId] || savedId === "system" || savedId.startsWith("user-")) {
 
 // 設定ファイルを非同期で読み込み（UIレンダリングをブロックしない）
 loadSettingsFromFile();
+
+// どのモードのウィンドウでも、移動などの通知をやり取りする
+startWindowSync();
 
 const searchParams = new URLSearchParams(window.location.search);
 const mode = searchParams.get("mode");

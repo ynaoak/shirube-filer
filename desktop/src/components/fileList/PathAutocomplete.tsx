@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback, useRef, Fragment } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { ReadDirResult } from "../../types/fs";
 import Icon from "../common/Icon";
+import KindIcon from "./KindIcon";
 import { isArchivePath, archiveDiskParentDir, archiveInnerSegments } from "../../lib/archive";
 
 type PathSegment = { label: string; target: string };
@@ -173,7 +174,7 @@ export default function PathAutocomplete({
         // 非フォーカス時に余白をクリックしたら入力モードへ切り替える（パンくずボタン自身は stopPropagation）
         onClick={!active ? () => setActive(true) : undefined}
       >
-        <Icon name={isArchivePath(currentPath) ? "folder_zip" : "folder_open"} size={12} style={{ color: active ? "var(--kf-accent)" : "var(--kf-text-muted)", flexShrink: 0, transition: "color 0.15s" }} />
+        <KindIcon kind={isArchivePath(currentPath) ? "archive" : "folder"} name={isArchivePath(currentPath) ? "folder_zip" : "folder_open"} size={12} style={{ color: active ? "var(--kf-accent)" : "var(--kf-text-muted)", flexShrink: 0, transition: "color 0.15s" }} />
       {/* スクロールバーは溢れた時だけ出ると高さが変わって中身がずれるため、
           細いガター(4px)を常に確保し、上側の padding 4px で縦位置を釣り合わせる。 */}
       {!active && (

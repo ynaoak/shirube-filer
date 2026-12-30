@@ -1,3 +1,4 @@
+import { confirmDialog } from "../../lib/confirmDialog";
 import { useEffect, useState, useCallback, useMemo, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import i18n from "../../i18n";
@@ -44,7 +45,7 @@ import { useFileFilter, COLOR_LABEL_COLORS, PRESET_EXTS, GrepMatch } from "../..
 import { APP_EVENTS } from "../../lib/appEvents";
 import { peekPendingReveal, clearPendingReveal } from "../../lib/pendingReveal";
 import { isProjectManifestFile } from "../../lib/projectTasks";
-import { usePaneWidth, paneDensity } from "../../hooks/usePaneWidth";
+import { usePaneWidth, paneDensity, toolbarLayout } from "../../hooks/usePaneWidth";
 import { applyFileDragImage } from "../../lib/fileDragImage";
 import {
   INTERNAL_DRAG_TYPE, setActiveDrag, clearActiveDrag, readInternalDrag, isInternalDrag,
@@ -59,6 +60,7 @@ import { useKeybindings, shortcutLabelFor, isMacPlatform } from "../../store/key
 import { useColorLabels } from "../../store/colorLabelStore";
 import { useTags } from "../../store/tagStore";
 import { useFollowPathChange } from "../../hooks/useFollowPathChange";
+import { loadHomePath, loadRecentPaths, saveHomePath, onStorageChange, PLACE_KEYS } from "../../lib/storedPlaces";
 import { IMAGE_EXTS, ALL_OPTIONAL_COLS, COL_DROP_ORDER } from "./constants";
 import { colLabel } from "./colLabels";
 import { useGitStatusMap } from "./gitStatus";
@@ -68,6 +70,7 @@ import FileIcon from "./FileIcon";
 import Thumbnail from "./Thumbnail";
 import SortIcon from "./SortIcon";
 import FileRow, { RowLabels } from "./FileRow";
+import RenameInput from "./RenameInput";
 import PathAutocomplete from "./PathAutocomplete";
 import FileListViewControls from "./FileListViewControls";
 import { useDirEntries } from "./useDirEntries";
@@ -80,6 +83,9 @@ import { useCreation } from "./useCreation";
 import FileListFilterPanel from "./FileListFilterPanel";
 import FileListSearchBar from "./FileListSearchBar";
 import FileListFilterPresets from "./FileListFilterPresets";
+import CreateIcon from "./CreateIcon";
+import KindIcon from "./KindIcon";
+import { fileKindOfPath } from "./fileIconSpec";
 import { HAS_SHELL_COMMANDS, HAS_EXTERNAL_TERMINAL } from "../../buildConfig";
 
 type Props = {
@@ -185,7 +191,7 @@ export default function FileList({ paneId, tab, onSelectFile }: Props) {
   const [showDirSizes, setShowDirSizes] = useState(false);
   const [showTreemap, setShowTreemap] = useState(false);
   const [syncNavEnabled, setSyncNavEnabled] = useState(() => localStorage.getItem("kf-sync-nav") === "1");
-  const [homePath, setHomePath] = useState<string>(() => localStorage.getItem("kf-home-path") ?? "");
+  const [homePath, setHomePath] = useState<string>(loadHomePath);
   const [showHomeMenu, setShowHomeMenu] = useState<{ x: number; y: number } | null>(null);
   const homeMenuRef = useRef<HTMLDivElement>(null);
   const [patternDialog, setPatternDialog] = useState<"add" | "remove" | null>(null);
@@ -244,6 +250,8 @@ export default function FileList({ paneId, tab, onSelectFile }: Props) {
   const scrollParentRef = useRef<HTMLDivElement>(null);
   const isCommittingRenameRef = useRef(false);
   const isCancelingRenameRef = useRef(false);
+  // キー操作でリネームを終えたときは、入力欄が消えたあと一覧へフォーカスを戻す。
+  const restoreListFocusRef = useRef(false);
 
   const navResetRef = useRef<() => void>(() => {});
   const {
@@ -296,7 +304,6 @@ export default function FileList({ paneId, tab, onSelectFile }: Props) {
     dateMax, setDateMax,
     sortKey, sortDir, handleSort,
     pinnedPaths, handleTogglePin,
-    filteredEntries,
     displayEntries,
     isRecursiveActive,
     isContentActive,
@@ -364,9 +371,23 @@ export default function FileList({ paneId, tab, onSelectFile }: Props) {
     if (homePath) return;
     invoke<string>("get_home_dir").then((p) => {
       setHomePath(p);
-      localStorage.setItem("kf-home-path", p);
+      saveHomePath(p);
     }).catch(() => {});
   // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // ホームの場所が移動/リネームされたら読み直す
+  useEffect(() => {
+    const reload = () => {
+      const stored = loadHomePath();
+      if (stored) setHomePath(stored);
+    };
+    window.addEventListener(APP_EVENTS.PATH_MOVED, reload);
+    const stopStorage = onStorageChange((key) => key === PLACE_KEYS.home, reload);
+    return () => {
+      window.removeEventListener(APP_EVENTS.PATH_MOVED, reload);
+      stopStorage();
+    };
   }, []);
 
   // Reset dir sizes when directory changes
@@ -414,13 +435,23 @@ export default function FileList({ paneId, tab, onSelectFile }: Props) {
   useEffect(() => {
     if (currentPath) return;
     reloadVolumes();
-    invoke<{ name: string; path: string }[]>("load_bookmarks")
-      .then(setHomeBookmarks)
-      .catch(() => {});
-    try {
-      const raw = localStorage.getItem("kf-recent-paths");
-      setHomeRecent(raw ? (JSON.parse(raw) as string[]).slice(0, 10) : []);
-    } catch { setHomeRecent([]); }
+    // 移動/リネームで書き換わったら読み直す
+    const loadBookmarks = () => {
+      invoke<{ name: string; path: string }[]>("load_bookmarks")
+        .then(setHomeBookmarks)
+        .catch(() => {});
+    };
+    loadBookmarks();
+    window.addEventListener(APP_EVENTS.BOOKMARKS_CHANGED, loadBookmarks);
+    const loadRecent = () => setHomeRecent(loadRecentPaths().slice(0, 10));
+    loadRecent();
+    window.addEventListener(APP_EVENTS.PATH_MOVED, loadRecent);
+    const stopStorage = onStorageChange((key) => key === PLACE_KEYS.recent, loadRecent);
+    return () => {
+      stopStorage();
+      window.removeEventListener(APP_EVENTS.BOOKMARKS_CHANGED, loadBookmarks);
+      window.removeEventListener(APP_EVENTS.PATH_MOVED, loadRecent);
+    };
   }, [currentPath, reloadVolumes]);
 
   // USB / スマートフォン等の抜き差しでホームのドライブ一覧を自動更新する。
@@ -503,7 +534,10 @@ export default function FileList({ paneId, tab, onSelectFile }: Props) {
     if (e.button !== 0) return;
     const target = e.target as HTMLElement;
     if (target.closest("[data-grid-item]")) return;
+    // preventDefault するとフォーカスが動かず、リネームや新規作成の入力欄が
+    // 確定されないまま残るので、明示的に一覧へ移す。
     e.preventDefault();
+    listContainerRef.current?.focus({ preventScroll: true });
     const containerRect = (e.currentTarget as HTMLDivElement).getBoundingClientRect();
     const x = e.clientX - containerRect.left;
     const y = e.clientY - containerRect.top + (e.currentTarget as HTMLDivElement).scrollTop;
@@ -596,7 +630,9 @@ export default function FileList({ paneId, tab, onSelectFile }: Props) {
   // ペイン幅に応じて中身の密度を変える（分割を増やすと 1 ペインが数百 px になる）。
   const paneWidth = usePaneWidth(listContainerRef);
   const density = paneDensity(paneWidth);
-  // 極端に狭いペインでフィルタ行を手動で開いたか
+  const toolbar = toolbarLayout(paneWidth);
+  const chipsFolded = toolbar.chips === "folded";
+  // チップを畳んでいるペインでフィルタ行を手動で開いたか
   const [filterRowOpen, setFilterRowOpen] = useState(false);
   // 同じくアドレスバー。⌘L で開き、入力モードを抜けたら畳み直す。
   const [pathBarOpen, setPathBarOpen] = useState(false);
@@ -608,11 +644,22 @@ export default function FileList({ paneId, tab, onSelectFile }: Props) {
     setPathBarOpenSignal((n) => n + 1);
   }, []);
 
-  // 絞り込みが 1 つでも効いていれば、狭くてもフィルタ行は隠さない。
+  // チップを畳んでいても、絞り込みが 1 つでも効いていればフィルタ行は隠さない。
   // 隠したまま一覧が絞られていると、原因の分からない「空のフォルダ」になる。
   const filterActive =
     filterPreset !== "all" || labelFilter !== null || !!(sizeMin || sizeMax || dateMin || dateMax);
-  const showFilterRow = density !== "minimal" || filterRowOpen || filterActive;
+  const showFilterRow = chipsFolded && (filterRowOpen || filterActive);
+  // 検索行に埋め込む場合と 2 行目に出す場合で共通の props
+  const filterPresetProps = {
+    filterPreset,
+    onSelectPreset: setFilterPreset,
+    labelFilter,
+    onSelectLabel: setLabelFilter,
+    availableLabels,
+    showAdvFilter,
+    onToggleAdvFilter: () => setShowAdvFilter((v) => !v),
+    advFilterDirty: !!(sizeMin || sizeMax || dateMin || dateMax),
+  };
 
   // Memoize per-render derived data so child rows don't see new identities.
   //
@@ -647,15 +694,20 @@ export default function FileList({ paneId, tab, onSelectFile }: Props) {
     [visibleColsList, colWidths],
   );
 
+  // 再帰検索の結果が、現在のフォルダから見てどのサブフォルダにあるか（直下は ""）。
+  const relDirOf = useCallback(
+    (path: string) => path.slice(currentPath.length).replace(/[\\/][^\\/]+$/, "").replace(/^[\\/]/, ""),
+    [currentPath],
+  );
+
   const estimateSize = useCallback((i: number) => {
     // Recursive search rows with a subdirectory path shown are taller
     if (isRecursiveActive) {
-      const e = displayEntries[i];
-      const relDir = e.path.slice(currentPath.length).replace(/[\\/][^\\/]+$/, "").replace(/^[\\/]/, "");
+      const relDir = relDirOf(displayEntries[i].path);
       return relDir && relDir !== "." ? 40 : 28;
     }
     return 28;
-  }, [isRecursiveActive, displayEntries, currentPath]);
+  }, [isRecursiveActive, displayEntries, relDirOf]);
 
   const virtualizer = useVirtualizer({
     count: displayEntries.length,
@@ -665,7 +717,7 @@ export default function FileList({ paneId, tab, onSelectFile }: Props) {
   });
 
   const onEntryClick = useCallback((entry: FileEntry, e: React.MouseEvent) => {
-    const idx = filteredEntries.findIndex((fe) => fe.path === entry.path);
+    const idx = displayEntries.findIndex((fe) => fe.path === entry.path);
     if (e.ctrlKey || e.metaKey) {
       setSelected((prev) => {
         const next = new Set(prev);
@@ -677,14 +729,14 @@ export default function FileList({ paneId, tab, onSelectFile }: Props) {
       // Range selection between focusedIndex and clicked index
       const lo = Math.min(focusedIndex, idx);
       const hi = Math.max(focusedIndex, idx);
-      setSelected(new Set(filteredEntries.slice(lo, hi + 1).map((fe) => fe.path)));
+      setSelected(new Set(displayEntries.slice(lo, hi + 1).map((fe) => fe.path)));
     } else {
       setSelected(new Set([entry.path]));
       if (idx >= 0) setFocusedIndex(idx);
       if (!entry.isDir) onSelectFile?.(entry.path);
       else onSelectFile?.(null);
     }
-  }, [filteredEntries, focusedIndex, onSelectFile]);
+  }, [displayEntries, focusedIndex, onSelectFile]);
 
   // プロジェクトタスクを持つマニフェストにフォーカスが当たったことを知らせる
   // （LayoutRoot がタスクパネルを開く）。フォーカスはクリックだけでなく矢印キーでも
@@ -695,7 +747,7 @@ export default function FileList({ paneId, tab, onSelectFile }: Props) {
   // navResetRef が選択を空にする。
   const notifiedManifestRef = useRef<string | null>(null);
   useEffect(() => {
-    const focused = filteredEntries[focusedIndex];
+    const focused = displayEntries[focusedIndex];
     const path =
       focused && !focused.isDir && selected.has(focused.path) && isProjectManifestFile(focused.name)
         ? focused.path
@@ -706,7 +758,7 @@ export default function FileList({ paneId, tab, onSelectFile }: Props) {
     window.dispatchEvent(
       new CustomEvent(APP_EVENTS.MANIFEST_FOCUSED, { detail: { path } })
     );
-  }, [filteredEntries, focusedIndex, selected]);
+  }, [displayEntries, focusedIndex, selected]);
 
   const onEntryDoubleClick = useCallback((entry: FileEntry) => {
     const ext = (entry.extension ?? "").toLowerCase();
@@ -737,7 +789,7 @@ export default function FileList({ paneId, tab, onSelectFile }: Props) {
       // 表示できない。read_file_as_data_url で読むクイックプレビューで開く。
       setQuickPreviewPath(entry.path);
     } else if (IMAGE_EXTS.has(ext)) {
-      const siblings = filteredEntries
+      const siblings = displayEntries
         .filter((e) => !e.isDir && IMAGE_EXTS.has((e.extension ?? "").toLowerCase()))
         .map((e) => e.path);
       setImageViewer({ path: entry.path, siblings });
@@ -765,13 +817,17 @@ export default function FileList({ paneId, tab, onSelectFile }: Props) {
         })
         .catch(openBinary);
     }
-  }, [navigateUser, filteredEntries, fileAssociations, previewExtConfig, setQuickPreviewPath]);
+  }, [navigateUser, displayEntries, fileAssociations, previewExtConfig, setQuickPreviewPath]);
 
   const startRename = useCallback((entry: FileEntry) => {
     if (isMtpPath(entry.path) || isArchivePath(entry.path)) {
       showToast(t(isArchivePath(entry.path) ? "fileList.archiveReadOnly" : "mtp.renameNotSupported"));
       return;
     }
+    // 前回の Escape の目印が残っていると、今回の blur 確定が無視される
+    // （React は、フォーカス中の要素が取り除かれても onBlur を呼ばない）。
+    isCancelingRenameRef.current = false;
+    restoreListFocusRef.current = false;
     setRenamingPath(entry.path);
     setRenameValue(entry.name);
   }, [t]);
@@ -804,6 +860,30 @@ export default function FileList({ paneId, tab, onSelectFile }: Props) {
     }
   };
 
+  const onRenameCommit = (viaKeyboard: boolean) => {
+    if (isCancelingRenameRef.current) {
+      isCancelingRenameRef.current = false;
+      return;
+    }
+    if (viaKeyboard) restoreListFocusRef.current = true;
+    commitRename();
+  };
+
+  const cancelRename = () => {
+    isCancelingRenameRef.current = true;
+    restoreListFocusRef.current = true;
+    setRenamingPath(null);
+  };
+
+  useEffect(() => {
+    if (renamingPath !== null || !restoreListFocusRef.current) return;
+    restoreListFocusRef.current = false;
+    // 確定を待つ間にユーザーが別の場所へ移っていたら、フォーカスは奪わない。
+    if (document.activeElement === document.body) {
+      listContainerRef.current?.focus({ preventScroll: true });
+    }
+  }, [renamingPath]);
+
   const handleDelete = useCallback(async (paths: string[]) => {
     if (paths.length === 0) return;
     // 端末（MTP）は取り出し専用。ここで止めないと確認ダイアログまで出したうえで
@@ -814,13 +894,12 @@ export default function FileList({ paneId, tab, onSelectFile }: Props) {
       return;
     }
     const names = paths.map((p) => p.split(/[\\/]/).pop()).join(", ");
-    const choice = window.confirm(
-      t("fileList.confirmTrash", { names })
-    );
-    if (!choice) return;
+    // 確認中に選択が変わっても、見せたとおりのものだけを対象にする
+    const targets = [...paths];
+    if (!(await confirmDialog({ message: t("fileList.confirmTrash", { names }) }))) return;
     enqueue(
-      paths.map((p) => ({ op: { type: "delete" as const, path: p, trash: true }, label: p.split(/[\\/]/).pop() ?? p })),
-      t("fileList.queueTrash", { count: paths.length })
+      targets.map((p) => ({ op: { type: "delete" as const, path: p, trash: true }, label: p.split(/[\\/]/).pop() ?? p })),
+      t("fileList.queueTrash", { count: targets.length })
     );
   }, [enqueue]);
 
@@ -831,10 +910,11 @@ export default function FileList({ paneId, tab, onSelectFile }: Props) {
       return;
     }
     const names = paths.map((p) => p.split(/[\\/]/).pop()).join(", ");
-    if (!window.confirm(t("fileList.confirmPermanentDelete", { names }))) return;
+    const targets = [...paths];
+    if (!(await confirmDialog({ message: t("fileList.confirmPermanentDelete", { names }), danger: true }))) return;
     enqueue(
-      paths.map((p) => ({ op: { type: "delete" as const, path: p, trash: false }, label: p.split(/[\\/]/).pop() ?? p })),
-      t("fileList.queueDelete", { count: paths.length })
+      targets.map((p) => ({ op: { type: "delete" as const, path: p, trash: false }, label: p.split(/[\\/]/).pop() ?? p })),
+      t("fileList.queueDelete", { count: targets.length })
     );
   }, [enqueue]);
 
@@ -1098,12 +1178,12 @@ export default function FileList({ paneId, tab, onSelectFile }: Props) {
       : [entry.path];
     if (!selected.has(entry.path)) {
       setSelected(new Set([entry.path]));
-      const idx = filteredEntries.findIndex((fe) => fe.path === entry.path);
+      const idx = displayEntries.findIndex((fe) => fe.path === entry.path);
       if (idx >= 0) setFocusedIndex(idx);
     }
     refreshOsClipboardState();
     setContextMenu({ x: e.clientX, y: e.clientY, screenX: e.screenX, screenY: e.screenY, entry, paths });
-  }, [selected, filteredEntries, refreshOsClipboardState]);
+  }, [selected, displayEntries, refreshOsClipboardState]);
 
   // ファイル一覧の空白部分の右クリックメニュー。行やヘッダのハンドラが
   // preventDefault 済みのイベントは対象外（バブリングで届いても無視する）。
@@ -1187,22 +1267,22 @@ export default function FileList({ paneId, tab, onSelectFile }: Props) {
 
     const buf = quickJumpBufferRef.current;
     // Find first entry whose name starts with buffer (case-insensitive)
-    let idx = filteredEntries.findIndex((e) => e.name.toLowerCase().startsWith(buf));
+    let idx = displayEntries.findIndex((e) => e.name.toLowerCase().startsWith(buf));
     // If no match for full buffer, fall back to single char starting from next position
     if (idx === -1 && buf.length > 1) {
       const single = buf[buf.length - 1];
-      idx = filteredEntries.findIndex((e) => e.name.toLowerCase().startsWith(single));
+      idx = displayEntries.findIndex((e) => e.name.toLowerCase().startsWith(single));
       if (idx !== -1) quickJumpBufferRef.current = single;
     }
     if (idx === -1) return;
     setFocusedIndex(idx);
-    setSelected(new Set([filteredEntries[idx].path]));
+    setSelected(new Set([displayEntries[idx].path]));
     // Scroll virtual list to reveal the item
     virtualizer.scrollToIndex(idx, { align: "auto" });
-  }, [filteredEntries, setFocusedIndex, setSelected, virtualizer]);
+  }, [displayEntries, setFocusedIndex, setSelected, virtualizer]);
 
   const { handleKeyDown } = useFileListShortcuts({
-    entries: filteredEntries,
+    entries: displayEntries,
     focusedIndex,
     setFocusedIndex,
     selected,
@@ -1221,7 +1301,7 @@ export default function FileList({ paneId, tab, onSelectFile }: Props) {
     onRevealInExplorer: handleRevealInExplorer,
     onAddBookmark: () => {
       // Bookmark the focused folder if one is focused, otherwise the current directory.
-      const focused = filteredEntries[focusedIndex];
+      const focused = displayEntries[focusedIndex];
       const target = focused?.isDir ? focused.path : currentPath;
       addBookmark(target).catch((e) => console.error("[addBookmark]", e));
     },
@@ -1570,6 +1650,59 @@ export default function FileList({ paneId, tab, onSelectFile }: Props) {
     </button>
   );
 
+  /* 「上の階層へ」行。詳細・一覧・サムネイルの各表示の一番上に固定で置き、ドロップで親フォルダへ移動できる
+     ようにする。仮想スクロールの内側ではなく外に置くのが要点で、中に入れると
+     下までスクロールしたときに画面外へ消えてドロップ先にできなくなる。
+     クリックすれば従来どおり親フォルダへ移動する（".." 行として使える）。 */
+  const parentDropRow = hasParentDir && !isContentActive && (
+    <div
+      role="button"
+      tabIndex={-1}
+      data-parent-drop="true"
+      aria-label={t("fileList.dropToParent")}
+      title={t("fileList.dropToParent")}
+      onClick={navigateUp}
+      className="flex items-center gap-1.5 px-3 shrink-0 cursor-pointer select-none"
+      style={{
+        height: 22,
+        borderBottom: "1px solid var(--kf-border-soft)",
+        // ドロップ先の見せ方はフォルダ行と揃える（アクセント色の 2px リング）
+        backgroundColor: dragOverUpRow
+          ? "color-mix(in srgb, var(--kf-accent) 32%, transparent)"
+          : "var(--kf-bg-secondary)",
+        outline: dragOverUpRow ? "2px solid var(--kf-accent)" : undefined,
+        outlineOffset: -2,
+        color: dragOverUpRow ? "var(--kf-text-primary)" : "var(--kf-text-muted)",
+      }}
+      // dragover では types を見ない。WKWebView（macOS 実機）はドラッグ中の
+      // dataTransfer.types にカスタム MIME を出さないことがあり、ここで
+      // 弾くと実機だけハイライトもドロップも効かなくなる。フォルダ行が
+      // types を見ていないのも同じ理由。実際に受け付けるかは onUpDrop 側で
+      // ペイロードを読んで判断するので、ここで通しても害はない。
+      // dragenter でも同じ処理をする。行が薄い（22px）ので、カーソルが
+      // 入った直後に止まると dragover が 1 度も来ずハイライトが点かない。
+      onDragEnter={(e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        setDragOverUpRow(true);
+      }}
+      onDragOver={(e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        e.dataTransfer.dropEffect = internalDropEffect(e.dataTransfer);
+        setDragOverUpRow(true);
+      }}
+      onDragLeave={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node)) setDragOverUpRow(false);
+      }}
+      onDrop={(e) => { setDragOverUpRow(false); onUpDrop(e); }}
+    >
+      <KindIcon kind="folder" name="drive_folder_upload" size={13} style={{ flexShrink: 0 }} />
+      <span className="text-xs">..</span>
+      <span className="text-[10px] truncate opacity-70">{parentDirName}</span>
+    </div>
+  );
+
   return (
     <div
       className="flex flex-col w-full h-full min-w-0 overflow-hidden text-sm relative"
@@ -1649,12 +1782,12 @@ export default function FileList({ paneId, tab, onSelectFile }: Props) {
         // Ctrl+A → 全選択
         if (e.ctrlKey && e.key.toLowerCase() === "a") {
           e.preventDefault();
-          setSelected(new Set(filteredEntries.map((fe) => fe.path)));
+          setSelected(new Set(displayEntries.map((fe) => fe.path)));
           return;
         }
         // Space → クイックプレビューのトグル（Finder 同様）
         if (e.key === " " && !e.ctrlKey && !e.shiftKey && !e.altKey && !e.metaKey) {
-          const focused = filteredEntries[focusedIndex];
+          const focused = displayEntries[focusedIndex];
           if (quickPreviewPath || (focused && !focused.isDir)) {
             e.preventDefault();
             // stopPropagation が無いと、この keydown が window まで伝播し、
@@ -1815,7 +1948,7 @@ export default function FileList({ paneId, tab, onSelectFile }: Props) {
                     const v = (e.currentTarget as HTMLInputElement).value.trim();
                     if (v) {
                       setHomePath(v);
-                      localStorage.setItem("kf-home-path", v);
+                      saveHomePath(v);
                     }
                     setShowHomeMenu(null);
                   }
@@ -1828,7 +1961,7 @@ export default function FileList({ paneId, tab, onSelectFile }: Props) {
                   style={{ backgroundColor: "var(--kf-bg-tertiary)", border: "1px solid var(--kf-border)" }}
                   onClick={() => {
                     setHomePath(currentPath);
-                    localStorage.setItem("kf-home-path", currentPath);
+                    saveHomePath(currentPath);
                     setShowHomeMenu(null);
                   }}
                 >
@@ -1883,7 +2016,7 @@ export default function FileList({ paneId, tab, onSelectFile }: Props) {
       </div>
       )}
 
-      {/* 検索バー（右端に新規作成・表示切替などのツール群を並べる） */}
+      {/* 検索バー（フィルタチップと、新規作成・表示切替などのツール群を 1 行に並べる） */}
       <FileListSearchBar
         searchInputRef={searchInputRef}
         searchActive={searchActive}
@@ -1897,13 +2030,15 @@ export default function FileList({ paneId, tab, onSelectFile }: Props) {
         onCancelSearch={cancelSearch}
         onCancelGrep={cancelGrepSearch}
         onFocusList={() => listContainerRef.current?.focus()}
+        filters={chipsFolded ? undefined : (
+          <FileListFilterPresets {...filterPresetProps} inline iconOnly={toolbar.chips === "icons"} />
+        )}
       >
-        {/* 狭いペインでフィルタ行を畳んでいるときの開閉ボタン。
-            畳んでいる間だけ出す（広いときは行そのものが常時見えている）。 */}
-        {density === "minimal" && !filterActive && (
+        {/* チップを畳んでいるときの開閉ボタン。絞り込み中は行が常に出るので不要。 */}
+        {chipsFolded && !filterActive && (
           <button
             onClick={() => setFilterRowOpen((v) => !v)}
-            className="flex items-center px-1 py-0.5 rounded transition-opacity"
+            className="flex items-center shrink-0 px-0.5 py-0.5 rounded transition-opacity"
             style={{
               color: filterRowOpen ? "var(--kf-accent)" : "var(--kf-text-muted)",
               opacity: filterRowOpen ? 1 : 0.5,
@@ -1912,32 +2047,32 @@ export default function FileList({ paneId, tab, onSelectFile }: Props) {
             aria-pressed={filterRowOpen}
             data-filter-row-toggle="true"
           >
-            <Icon name="filter_alt" size={16} />
+            <Icon name="filter_alt" size={24} />
           </button>
         )}
         {/* 新規フォルダ/ファイル。右クリックメニュー（背景・行の両方）と
             ⌘⇧N / ⌘N があるので、極端に狭いときは畳んで検索欄に幅を譲る。 */}
-        {density !== "minimal" && (
+        {toolbar.showCreate && (
         <button
           onClick={() => { setCreatingName(t("fileList.newFolder")); setCreatingType("dir"); }}
           // アーカイブ内（archive://）は読み取り専用のため作成できない
           disabled={isArchivePath(currentPath)}
-          className="flex items-center px-1 py-0.5 rounded opacity-50 hover:opacity-100 disabled:opacity-20 disabled:pointer-events-none transition-opacity"
-          style={{ color: "var(--kf-text-muted)" }}
+          className="flex items-center shrink-0 px-0.5 py-0.5 rounded hover:bg-[var(--kf-bg-tertiary)] disabled:opacity-20 disabled:pointer-events-none transition-colors"
           title={`${t("fileList.newFolderLabel")} (Ctrl+Shift+N)`}
+          aria-label={t("fileList.newFolderLabel")}
         >
-          <Icon name="create_new_folder" size={16} />
+          <CreateIcon kind="dir" size={24} />
         </button>
         )}
-        {density !== "minimal" && (
+        {toolbar.showCreate && (
         <button
           onClick={() => { setCreatingName(`${t("fileList.newFolder")}.txt`); setCreatingType("file"); }}
           disabled={isArchivePath(currentPath)}
-          className="flex items-center px-1 py-0.5 rounded opacity-50 hover:opacity-100 disabled:opacity-20 disabled:pointer-events-none transition-opacity"
-          style={{ color: "var(--kf-text-muted)" }}
+          className="flex items-center shrink-0 px-0.5 py-0.5 rounded hover:bg-[var(--kf-bg-tertiary)] disabled:opacity-20 disabled:pointer-events-none transition-colors"
           title={`${t("fileList.newFileLabel")} (Ctrl+N)`}
+          aria-label={t("fileList.newFileLabel")}
         >
-          <Icon name="note_add" size={16} />
+          <CreateIcon kind="file" size={24} />
         </button>
         )}
         <FileListViewControls
@@ -1951,35 +2086,25 @@ export default function FileList({ paneId, tab, onSelectFile }: Props) {
           onRefresh={handleRefresh}
           syncNavEnabled={syncNavEnabled}
           setSyncNavEnabled={setSyncNavEnabled}
-          compact={density === "minimal"}
+          compact={!toolbar.showSecondary}
         />
         {clipboard && (
           <span
-            className="flex items-center gap-0.5 text-xs px-1"
+            className="flex items-center shrink-0 gap-0.5 text-xs px-0.5"
             style={{ color: "var(--kf-text-muted)" }}
             title={t("fileList.clipboard", { count: clipboard.paths.length, mode: clipboard.mode === "copy" ? t("common.copy") : t("common.cut") })}
           >
-            <Icon name={clipboard.mode === "copy" ? "content_copy" : "content_cut"} size={14} />
+            <Icon name={clipboard.mode === "copy" ? "content_copy" : "content_cut"} size={21} />
             <span>{clipboard.paths.length}</span>
           </span>
         )}
       </FileListSearchBar>
 
-      {/* フィルタプリセット。極端に狭いペインでは既定で畳み、検索行の
+      {/* 畳んだフィルタチップの 2 行目。チップを畳むペインでは既定で閉じ、検索行の
           フィルタボタンで開く。ただし絞り込みが効いている間は必ず出す
           （隠れたまま一覧が絞られていると「空のフォルダ」に見えてしまう）。 */}
       {showFilterRow && (
-      <FileListFilterPresets
-        filterPreset={filterPreset}
-        onSelectPreset={setFilterPreset}
-        labelFilter={labelFilter}
-        onSelectLabel={setLabelFilter}
-        availableLabels={availableLabels}
-        iconOnly={density !== "comfortable"}
-        showAdvFilter={showAdvFilter}
-        onToggleAdvFilter={() => setShowAdvFilter((v) => !v)}
-        advFilterDirty={!!(sizeMin || sizeMax || dateMin || dateMax)}
-      />
+        <FileListFilterPresets {...filterPresetProps} iconOnly={density !== "comfortable"} />
       )}
 
       {/* 詳細フィルタパネル */}
@@ -2006,11 +2131,7 @@ export default function FileList({ paneId, tab, onSelectFile }: Props) {
           }}
         >
           <div className="flex items-center gap-2 px-3 py-1">
-            <Icon
-              name={creatingType === "dir" ? "create_new_folder" : "note_add"}
-              size={14}
-              style={{ color: "var(--kf-accent)", flexShrink: 0 }}
-            />
+            <CreateIcon kind={creatingType} size={18} />
             <input
               ref={creatingInputRef}
               value={creatingName}
@@ -2122,11 +2243,13 @@ export default function FileList({ paneId, tab, onSelectFile }: Props) {
           </div>
           )}
         </div>
-      ) : currentPath && viewMode !== "details" ? (
+      ) : currentPath && viewMode !== "details" && !isContentActive ? (
         /* サムネイル表示 / 一覧表示（どちらもタイルを並べる同じ土台を使う） */
+        <div className="flex-1 flex flex-col overflow-hidden" data-file-content>
+        {parentDropRow}
         <div
           ref={setGridContainer}
-          className="flex-1 overflow-y-auto p-2 relative"
+          className="flex-1 min-h-0 overflow-y-auto p-2 relative"
           onMouseDown={onGridMouseDown}
           onContextMenu={handleBgContextMenu}
           onDragOver={onBgDragOver}
@@ -2134,9 +2257,9 @@ export default function FileList({ paneId, tab, onSelectFile }: Props) {
         >
           {/* Rubber-band selection overlay */}
           {rubberBand && (() => {
-            const scrollTop = gridContainerRef.current?.scrollTop ?? 0;
+            // 枠はスクロールする中身と一緒に動くので、座標は中身の先頭からの位置のままでよい。
             const left = Math.min(rubberBand.x1, rubberBand.x2);
-            const top = Math.min(rubberBand.y1, rubberBand.y2) - scrollTop;
+            const top = Math.min(rubberBand.y1, rubberBand.y2);
             const width = Math.abs(rubberBand.x2 - rubberBand.x1);
             const height = Math.abs(rubberBand.y2 - rubberBand.y1);
             return (
@@ -2193,11 +2316,71 @@ export default function FileList({ paneId, tab, onSelectFile }: Props) {
                   : `repeat(auto-fill, minmax(${gridItemSize + GRID_TILE_INSET * 2}px, 1fr))`,
               }}
             >
-              {displayEntries.map((entry) => {
+              {displayEntries.map((entry, index) => {
                 const isSelected = selected.has(entry.path);
                 const isImg = IMAGE_EXTS.has(entry.extension?.toLowerCase() ?? "");
                 const isCut = clipboard?.mode === "cut" && clipboard.paths.includes(entry.path);
                 const isDragOver = dragOverDir === entry.path;
+                const isFocused = index === focusedIndex;
+                const isRenaming = renamingPath === entry.path;
+                const colorLabel = colorLabels[entry.path];
+                const relDir = isRecursiveActive ? relDirOf(entry.path) : "";
+                const dirSize = entry.isDir && showDirSizes ? dirSizes.get(entry.path) : undefined;
+                const mutedColor = isSelected && !isDragOver ? "var(--kf-sel-fg-muted)" : "var(--kf-text-muted)";
+                const labelDot = colorLabel && (
+                  <span
+                    className={isCompact ? "shrink-0 rounded-full" : isRenaming ? "inline-block rounded-full" : "inline-block rounded-full align-middle mr-1"}
+                    style={{ width: 7, height: 7, backgroundColor: colorLabel }}
+                    title={rowLabels.colorLabel}
+                  />
+                );
+                const relDirLine = relDir && (
+                  <span className={`text-[10px] leading-tight truncate ${isCompact ? "" : "w-full text-center"}`} style={{ color: mutedColor }}>
+                    {relDir}
+                  </span>
+                );
+                const sizeText = dirSize !== undefined && (
+                  <span
+                    className="shrink-0 text-[10px] leading-tight"
+                    style={{ color: isSelected && !isDragOver ? "var(--kf-sel-fg)" : "var(--kf-accent)" }}
+                  >
+                    {dirSize === "loading"
+                      ? <Icon name="progress_activity" size={11} className="animate-spin inline" />
+                      : formatSize(dirSize)}
+                  </span>
+                );
+                const nameOrInput = isRenaming ? (
+                  <RenameInput
+                    className={`flex items-center gap-1 min-w-0 ${isCompact ? "flex-1" : "w-full text-center"}`}
+                    value={renameValue}
+                    onChange={setRenameValue}
+                    onCommit={onRenameCommit}
+                    onCancel={cancelRename}
+                    isSelected={isSelected}
+                    // 小さいタイルは幅が足りないので取消ボタンを省く（Escape で取り消せる）
+                    showCancel={isCompact || gridItemSize >= 96}
+                    textClassName={isCompact ? "text-xs" : "text-[11px]"}
+                  />
+                ) : (
+                  <span
+                    className={isCompact ? "text-xs leading-tight truncate" : "text-[11px] text-center leading-tight w-full"}
+                    style={{
+                      color: isSelected ? "var(--kf-sel-fg)" : "var(--kf-text-secondary)",
+                      // サムネイル表示は名前を2行まで折り返す。一覧表示は1行に収める。
+                      ...(isCompact
+                        ? {}
+                        : {
+                            overflow: "hidden",
+                            display: "-webkit-box",
+                            WebkitLineClamp: 2,
+                            WebkitBoxOrient: "vertical",
+                          }),
+                    } as React.CSSProperties}
+                  >
+                    {!isCompact && labelDot}
+                    <HighlightName name={entry.name} query={searchQuery.trim()} />
+                  </span>
+                );
                 return (
                   <div
                     key={entry.path}
@@ -2211,11 +2394,11 @@ export default function FileList({ paneId, tab, onSelectFile }: Props) {
                       entry.isDir ? t("fileList.typeFolder") : formatSize(entry.size),
                       formatDate(entry.modified, dateRelative),
                     ].join("\n")}
-                    className={
+                    className={`${
                       isCompact
-                        ? "flex flex-row items-center gap-1.5 px-1.5 py-0.5 rounded cursor-pointer select-none"
-                        : "flex flex-col items-center gap-1 p-1.5 rounded cursor-pointer select-none"
-                    }
+                        ? "flex flex-row items-center gap-1.5 px-1.5 py-0.5"
+                        : "flex flex-col items-center gap-1 p-1.5"
+                    } rounded cursor-pointer${isRenaming ? "" : " select-none"}`}
                     style={{
                       backgroundColor: isDragOver
                         ? "color-mix(in srgb, var(--kf-accent) 32%, transparent)"
@@ -2225,8 +2408,11 @@ export default function FileList({ paneId, tab, onSelectFile }: Props) {
                       border: `1px solid ${isSelected && !isDragOver ? "color-mix(in srgb, var(--kf-accent) 66%, transparent)" : "transparent"}`,
                       // drop ターゲットは選択（1px の淡いボーダー）と紛らわしかったため、
                       // 一覧表示と同じくアクセント色の 2px リングで明示する。
-                      outline: isDragOver ? "2px solid var(--kf-accent)" : undefined,
-                      outlineOffset: "-2px",
+                      // フォーカス枠より drop ターゲットのリングを優先する。
+                      outline: isDragOver
+                        ? "2px solid var(--kf-accent)"
+                        : isFocused && !isSelected ? "1px solid var(--kf-accent)" : undefined,
+                      outlineOffset: isDragOver ? "-2px" : "-1px",
                       opacity: isCut ? 0.5 : entry.isHidden ? 0.6 : 1,
                       transition: "background-color 140ms ease, border-color 140ms ease",
                     }}
@@ -2235,7 +2421,8 @@ export default function FileList({ paneId, tab, onSelectFile }: Props) {
                     onClick={(e) => onEntryClick(entry, e)}
                     onDoubleClick={() => onEntryDoubleClick(entry)}
                     onContextMenu={(e) => handleContextMenu(e, entry)}
-                    draggable
+                    // 入力欄で文字をドラッグ選択できるよう、リネーム中はドラッグを止める
+                    draggable={!isRenaming}
                     onDragStart={(e) => onDragStart(e, entry)}
                     onDragEnd={onDragEnd}
                     onDragOver={entry.isDir ? (e) => onDragOver(e, entry.path) : undefined}
@@ -2263,28 +2450,35 @@ export default function FileList({ paneId, tab, onSelectFile }: Props) {
                         <FileIcon entry={entry} isSelected={isSelected} size={isCompact ? 16 : Math.round(gridItemSize * 0.42)} />
                       )}
                     </div>
-                    <span
-                      className={isCompact ? "text-xs leading-tight min-w-0 flex-1 truncate" : "text-[11px] text-center leading-tight w-full"}
-                      style={{
-                        color: isSelected ? "var(--kf-sel-fg)" : "var(--kf-text-secondary)",
-                        // サムネイル表示は名前を2行まで折り返す。一覧表示は1行に収める。
-                        ...(isCompact
-                          ? {}
-                          : {
-                              overflow: "hidden",
-                              display: "-webkit-box",
-                              WebkitLineClamp: 2,
-                              WebkitBoxOrient: "vertical",
-                            }),
-                      } as React.CSSProperties}
-                    >
-                      <HighlightName name={entry.name} query={searchQuery.trim()} />
-                    </span>
+                    {isCompact ? (
+                      <>
+                        {labelDot}
+                        <span className="flex flex-col min-w-0 flex-1">
+                          {nameOrInput}
+                          {relDirLine}
+                        </span>
+                        {sizeText}
+                      </>
+                    ) : (
+                      <>
+                        {isRenaming ? (
+                          // 通常はラベル色を名前の中に出しているので、入力欄では横に添える。
+                          // 入力欄の幅を削らないよう、点はタイルの余白へ重ねる。
+                          <span className="relative flex w-full min-w-0">
+                            <span className="absolute flex items-center inset-y-0" style={{ left: -6 }}>{labelDot}</span>
+                            {nameOrInput}
+                          </span>
+                        ) : nameOrInput}
+                        {relDirLine}
+                        {sizeText}
+                      </>
+                    )}
                   </div>
                 );
               })}
             </div>
           )}
+        </div>
         </div>
       ) : currentPath ? (
         // data-file-content: 列ヘッダーと一覧本体をまとめた「コンテンツ面」。
@@ -2294,7 +2488,8 @@ export default function FileList({ paneId, tab, onSelectFile }: Props) {
           {/* ヘッダー（クリックでソート・右クリックで列選択） - 仮想リストの外に固定。
               極端に狭いペインでは畳む。ソートは背景の右クリックメニューから、
               現在のソート順はウィンドウ下部のステータスバーから確認できる。 */}
-          {density !== "minimal" && (
+          {/* 内容検索の結果はタイル表示でもこの面に出すので、そのときは列ヘッダーを省く。 */}
+          {density !== "minimal" && viewMode === "details" && (
           <div
             className="grid px-3 py-1 text-xs shrink-0 border-b"
             style={{
@@ -2376,7 +2571,7 @@ export default function FileList({ paneId, tab, onSelectFile }: Props) {
                         onClick={() => onSelectFile?.(filePath)}
                         title={filePath}
                       >
-                        <Icon name="description" size={12} style={{ flexShrink: 0 }} />
+                        <KindIcon kind={fileKindOfPath(filePath)} name="description" size={12} style={{ flexShrink: 0 }} />
                         <span className="flex-1 truncate font-mono">{relPath}</span>
                         <span style={{ color: "var(--kf-text-muted)" }}>{matches.length}</span>
                       </div>
@@ -2425,58 +2620,7 @@ export default function FileList({ paneId, tab, onSelectFile }: Props) {
             </div>
           )}
 
-          {/* 「上の階層へ」行。一覧の一番上に固定で置き、ドロップで親フォルダへ移動できる
-              ようにする。仮想スクロールの内側ではなく外に置くのが要点で、中に入れると
-              下までスクロールしたときに画面外へ消えてドロップ先にできなくなる。
-              クリックすれば従来どおり親フォルダへ移動する（".." 行として使える）。 */}
-          {hasParentDir && !isContentActive && (
-            <div
-              role="button"
-              tabIndex={-1}
-              data-parent-drop="true"
-              aria-label={t("fileList.dropToParent")}
-              title={t("fileList.dropToParent")}
-              onClick={navigateUp}
-              className="flex items-center gap-1.5 px-3 shrink-0 cursor-pointer select-none"
-              style={{
-                height: 22,
-                borderBottom: "1px solid var(--kf-border-soft)",
-                // ドロップ先の見せ方はフォルダ行と揃える（アクセント色の 2px リング）
-                backgroundColor: dragOverUpRow
-                  ? "color-mix(in srgb, var(--kf-accent) 32%, transparent)"
-                  : "var(--kf-bg-secondary)",
-                outline: dragOverUpRow ? "2px solid var(--kf-accent)" : undefined,
-                outlineOffset: -2,
-                color: dragOverUpRow ? "var(--kf-text-primary)" : "var(--kf-text-muted)",
-              }}
-              // dragover では types を見ない。WKWebView（macOS 実機）はドラッグ中の
-              // dataTransfer.types にカスタム MIME を出さないことがあり、ここで
-              // 弾くと実機だけハイライトもドロップも効かなくなる。フォルダ行が
-              // types を見ていないのも同じ理由。実際に受け付けるかは onUpDrop 側で
-              // ペイロードを読んで判断するので、ここで通しても害はない。
-              // dragenter でも同じ処理をする。行が薄い（22px）ので、カーソルが
-              // 入った直後に止まると dragover が 1 度も来ずハイライトが点かない。
-              onDragEnter={(e) => {
-                e.preventDefault();
-                e.stopPropagation();
-                setDragOverUpRow(true);
-              }}
-              onDragOver={(e) => {
-                e.preventDefault();
-                e.stopPropagation();
-                e.dataTransfer.dropEffect = internalDropEffect(e.dataTransfer);
-                setDragOverUpRow(true);
-              }}
-              onDragLeave={(e) => {
-                if (!e.currentTarget.contains(e.relatedTarget as Node)) setDragOverUpRow(false);
-              }}
-              onDrop={(e) => { setDragOverUpRow(false); onUpDrop(e); }}
-            >
-              <Icon name="drive_folder_upload" size={13} style={{ flexShrink: 0 }} />
-              <span className="text-xs">..</span>
-              <span className="text-[10px] truncate opacity-70">{parentDirName}</span>
-            </div>
-          )}
+          {parentDropRow}
 
           {/* 仮想スクロールコンテナ */}
           <div ref={scrollParentRef} className={`flex-1 overflow-y-auto${isContentActive ? " hidden" : ""}`} onContextMenu={handleBgContextMenu} onDragOver={onBgDragOver} onDrop={onBgDrop}>
@@ -2523,9 +2667,7 @@ export default function FileList({ paneId, tab, onSelectFile }: Props) {
                   const isDragOver = dragOverDir === entry.path;
                   const isCut = clipboard?.mode === "cut" && clipboard.paths.includes(entry.path);
                   const isRenaming = renamingPath === entry.path;
-                  const relDir = isRecursiveActive
-                    ? entry.path.slice(currentPath.length).replace(/[\\/][^\\/]+$/, "").replace(/^[\\/]/, "") || "."
-                    : null;
+                  const relDir = isRecursiveActive ? relDirOf(entry.path) : null;
 
                   // Renaming row: render inline (uses parent state that changes
                   // every keystroke — memoization would not help). At most one
@@ -2559,43 +2701,15 @@ export default function FileList({ paneId, tab, onSelectFile }: Props) {
                           <div style={{ display: "flex", alignItems: "center", paddingLeft: 4, paddingRight: 4, ...(showColumnDividers ? { borderRight: "1px solid var(--kf-border-soft)" } : {}) }}>
                             <FileIcon entry={entry} isSelected={isSelected} />
                           </div>
-                          <div className="flex items-center gap-1 min-w-0" onClick={(e) => e.stopPropagation()} style={{ paddingLeft: 6, paddingRight: 6, ...(showColumnDividers ? { borderRight: "1px solid var(--kf-border-soft)" } : {}) }}>
-                            <input
-                              className="text-xs bg-transparent border-b outline-none flex-1 min-w-0"
-                              style={{
-                                color: isSelected ? "var(--kf-sel-fg)" : "var(--kf-text-primary)",
-                                borderColor: "var(--kf-accent)",
-                              }}
-                              value={renameValue}
-                              autoFocus
-                              onChange={(e) => setRenameValue(e.target.value)}
-                              onKeyDown={(e) => {
-                                if (e.key === "Enter") commitRename();
-                                if (e.key === "Escape") {
-                                  isCancelingRenameRef.current = true;
-                                  setRenamingPath(null);
-                                }
-                              }}
-                              onBlur={() => {
-                                if (isCancelingRenameRef.current) {
-                                  isCancelingRenameRef.current = false;
-                                  return;
-                                }
-                                commitRename();
-                              }}
-                            />
-                            <button
-                              title={t("fileList.cancelEscape")}
-                              className="shrink-0 opacity-50 hover:opacity-100 flex items-center"
-                              onMouseDown={(e) => {
-                                e.preventDefault();
-                                isCancelingRenameRef.current = true;
-                                setRenamingPath(null);
-                              }}
-                            >
-                              <Icon name="close" size={12} />
-                            </button>
-                          </div>
+                          <RenameInput
+                            className="flex items-center gap-1 min-w-0"
+                            style={{ paddingLeft: 6, paddingRight: 6, ...(showColumnDividers ? { borderRight: "1px solid var(--kf-border-soft)" } : {}) }}
+                            value={renameValue}
+                            onChange={setRenameValue}
+                            onCommit={onRenameCommit}
+                            onCancel={cancelRename}
+                            isSelected={isSelected}
+                          />
                         </div>
                       </div>
                     );
@@ -2756,7 +2870,7 @@ export default function FileList({ paneId, tab, onSelectFile }: Props) {
       {quickPreviewPath && (
         <QuickPreviewModal
           path={quickPreviewPath}
-          siblings={filteredEntries.filter(e => !e.isDir).map(e => e.path)}
+          siblings={displayEntries.filter(e => !e.isDir).map(e => e.path)}
           onClose={() => setQuickPreviewPath(null)}
         />
       )}
@@ -2794,7 +2908,7 @@ export default function FileList({ paneId, tab, onSelectFile }: Props) {
                   );
                   setSelected(prev => {
                     const next = new Set(prev);
-                    for (const fe of filteredEntries) {
+                    for (const fe of displayEntries) {
                       if (re.test(fe.name)) {
                         if (patternDialog === "add") next.add(fe.path);
                         else next.delete(fe.path);
@@ -3280,22 +3394,22 @@ export default function FileList({ paneId, tab, onSelectFile }: Props) {
             style={{ borderColor: "var(--kf-border)", backgroundColor: "var(--kf-bg-secondary)", color: "var(--kf-text-muted)" }}
           >
             <span className="flex items-center gap-0.5 shrink-0">
-              <Icon name="folder" size={11} style={{ color: "var(--kf-accent)" }} />
+              <KindIcon kind="folder" name="folder" size={11} style={{ color: "var(--kf-accent)" }} />
               {dirs}
             </span>
             <span className="flex items-center gap-0.5 shrink-0">
-              <Icon name="description" size={11} />
+              <KindIcon kind="generic" name="description" size={11} />
               {files}
             </span>
             {imgCount > 0 && (
               <span className="flex items-center gap-0.5 shrink-0">
-                <Icon name="image" size={11} style={{ color: "#a78bfa" }} />
+                <KindIcon kind="image" name="image" size={11} style={{ color: "#a78bfa" }} />
                 {imgCount}
               </span>
             )}
             {codeCount > 0 && (
               <span className="flex items-center gap-0.5 shrink-0">
-                <Icon name="code" size={11} style={{ color: "#60a5fa" }} />
+                <KindIcon kind="code" name="code" size={11} style={{ color: "#60a5fa" }} />
                 {codeCount}
               </span>
             )}

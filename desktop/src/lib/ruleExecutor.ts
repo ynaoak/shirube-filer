@@ -12,6 +12,7 @@ import { invoke } from "@tauri-apps/api/core";
 import type { FileEntry, ReadDirResult } from "../types/fs";
 import type { AutomationRule, RuleAction } from "../store/ruleStore";
 import { isValidDestSubdir, matchGlob } from "../store/ruleStore";
+import { isPathOrDescendant, remapPath } from "./pathMetadata";
 
 export type RuleExecutorDeps = {
   /** タグ追加（tagStore.addTag をそのまま渡す）。 */
@@ -29,6 +30,24 @@ export type ExecutionLogEntry = {
   ok: boolean;
   error?: string;
 };
+
+/**
+ * フォルダが移動/リネームされたら、中のファイルの「処理済み」キー（`ruleId::path`）も
+ * 付け替える。付け替えないと全ファイルが処理し直され、手で変えたラベル等が上書きされる。
+ * 本人（ファイルそのもの）のリネームは、これまでどおり新しいファイルとして扱う。
+ */
+export function remapSeenKeys(seen: Set<string>, from: string, to: string): void {
+  const moved: [string, string][] = [];
+  for (const key of seen) {
+    const at = key.indexOf("::") + 2;
+    const path = key.slice(at);
+    if (path !== from && isPathOrDescendant(path, from)) {
+      moved.push([key, key.slice(0, at) + remapPath(path, from, to)]);
+    }
+  }
+  for (const [key] of moved) seen.delete(key);
+  for (const [, key] of moved) seen.add(key);
+}
 
 /** 1 件のエントリがルール条件にマッチするか判定する。 */
 export function matchesRule(rule: AutomationRule, entry: FileEntry): boolean {

@@ -1,3 +1,4 @@
+import { confirmDialog } from "../../lib/confirmDialog";
 import { useReducer, useState, useCallback, useRef, useEffect, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { listen } from "@tauri-apps/api/event";
@@ -16,9 +17,10 @@ import {
 } from "../../store/layoutStore";
 import { Workspace, LayoutNode, PaneNode, Tab } from "../../types/layout";
 import { undoFileOp, redoFileOp, type UndoDeps } from "../../lib/undoExec";
-import { APP_EVENTS, SETTINGS_OPEN_TAB_EVENT } from "../../lib/appEvents";
+import { APP_EVENTS, SETTINGS_OPEN_TAB_EVENT, notifyPathsForgotten } from "../../lib/appEvents";
 import { setPendingReveal } from "../../lib/pendingReveal";
 import { pathTitle } from "../../lib/terminalPathLinks";
+import { remapTabPath } from "../../lib/tabPath";
 import { disposeRemovedTerminals } from "../../lib/terminalRegistry";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
@@ -88,7 +90,8 @@ import { UndoContext, FileOp } from "../../store/undoStore";
 import { OperationQueueContext, QueueItem, QueueOp } from "../../store/operationQueueStore";
 import { useRules } from "../../store/ruleStore";
 import { useTags } from "../../store/tagStore";
-import { executeRule } from "../../lib/ruleExecutor";
+import { executeRule, remapSeenKeys } from "../../lib/ruleExecutor";
+import { claimLeadership } from "../../lib/leader";
 import { useSyncJobs } from "../../store/syncStore";
 import { downloadEntry, type RemoteEntry } from "../../lib/cloudSyncEngine";
 import { showToast } from "../../lib/toast";
@@ -266,8 +269,16 @@ function LayoutRootInner() {
   const { addTag: autoAddTag, setFileTags } = useTags();
   const { setColorLabel: autoSetColorLabel } = useColorLabels();
   const ruleSeenRef = useRef(new Set<string>());
+  // fs:changed は全ウィンドウに届くので、自動実行は 1 つのウィンドウだけが担当する
+  const ruleLeaderRef = useRef<ReturnType<typeof claimLeadership> | null>(null);
+  useEffect(() => {
+    const leader = claimLeadership("kf-auto-rules");
+    ruleLeaderRef.current = leader;
+    return leader.release;
+  }, []);
   useEffect(() => {
     const unlisten = listen<{ path: string }>("fs:changed", async (event) => {
+      if (!ruleLeaderRef.current?.isLeader()) return;
       const changedDir = event.payload.path;
       // NOTE: 以前ここは localStorage の "kf-color-labels" を直接書いていたが、
       // それは colorLabelStore が起動時に読み込んで削除する移行用の旧キーで、
@@ -373,6 +384,19 @@ function LayoutRootInner() {
   const followPathChange = useFollowPathChange();
   const followPathChangeRef = useRef(followPathChange);
   useEffect(() => { followPathChangeRef.current = followPathChange; }, [followPathChange]);
+  // 移動/リネームに、開いているタブ（全グループ）と画面が持つパスを追従させる
+  useEffect(() => {
+    const handler = (e: Event) => {
+      const { from, to } = (e as CustomEvent).detail as { from: string; to: string };
+      dispatch({ type: "REMAP_PATHS", from, to });
+      remapSeenKeys(ruleSeenRef.current, from, to);
+      setActiveTreePath((p) => remapTabPath(p, from, to));
+      setPreviewFilePath((p) => p && remapTabPath(p, from, to));
+    };
+    window.addEventListener(APP_EVENTS.PATH_MOVED, handler);
+    return () => window.removeEventListener(APP_EVENTS.PATH_MOVED, handler);
+  }, []);
+
   // 削除したファイルのタグ・カラーラベルは残さず捨てる
   const forgetPathMetadata = useForgetPathMetadata();
   const forgetPathMetadataRef = useRef(forgetPathMetadata);
@@ -445,6 +469,11 @@ function LayoutRootInner() {
     };
     try {
       const result = await (kind === "undo" ? undoFileOp(op, deps) : redoFileOp(op, deps));
+      // ゴミ箱へ送る手順のやり直しは forgetPathMetadata を通らないので、検索結果へは別に知らせる
+      if (kind === "redo" && op.type === "batch") {
+        const failed = new Set(result.failed.map((f) => f.step));
+        notifyPathsForgotten(op.steps.flatMap((s) => (s.kind === "trash" && !failed.has(s) ? [s.path] : [])));
+      }
       if (result.ok === 0 && result.failed.length > 0) restoreOp(kind, op);
       if (result.failed.length > 0) {
         console.error(`[${kind}]`, result.failed);
@@ -560,12 +589,16 @@ function LayoutRootInner() {
             if (pending.op.type === "delete" && pending.op.trash && isTrashUnavailable(rawError)) {
               let deletePermanently = permanentFallbackChoice.get(pending.groupLabel);
               if (deletePermanently === undefined) {
-                deletePermanently = window.confirm(
-                  i18n.t("operationQueue.trashUnavailableConfirm", { label: pending.label, reason: errStr })
-                );
+                deletePermanently = await confirmDialog({
+                  message: i18n.t("operationQueue.trashUnavailableConfirm", { label: pending.label, reason: errStr }),
+                  danger: true,
+                });
                 permanentFallbackChoice.set(pending.groupLabel, deletePermanently);
               }
-              if (deletePermanently) {
+              // 確認している間にキューから取り消されていたら、消さない
+              const asked = queueItemsRef.current.find((i) => i.id === id);
+              if (!asked || asked.status === "cancelled") continue;
+              if (deletePermanently === true) {
                 try {
                   await invoke("delete_item", { path: pending.op.path, trash: false });
                   forgetPathMetadataRef.current([pending.op.path]);

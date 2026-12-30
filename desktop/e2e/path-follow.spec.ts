@@ -157,10 +157,10 @@ test.describe("tags and labels follow the file", () => {
 
   test("drops the tag and label when a file is deleted", async ({ page }) => {
     await openDir(page);
-    page.on("dialog", (d) => d.accept());
 
     await rows(page).filter({ hasText: "note.txt" }).click({ button: "right" });
     await page.getByRole("menuitem", { name: /削除（ゴミ箱）|Delete \(Trash\)/ }).click();
+    await page.getByRole("alertdialog").getByRole("button", { name: "OK" }).click();
 
     await expect.poll(() => tagsOf(page).then((t) => t["/home/user/work/note.txt"])).toBeUndefined();
     await expect.poll(() => labelsOf(page).then((l) => l["/home/user/work/note.txt"])).toBeUndefined();
@@ -170,10 +170,10 @@ test.describe("tags and labels follow the file", () => {
 
   test("drops the metadata of everything inside a deleted folder", async ({ page }) => {
     await openDir(page);
-    page.on("dialog", (d) => d.accept());
 
     await rows(page).filter({ hasText: "box" }).click({ button: "right" });
     await page.getByRole("menuitem", { name: /削除（ゴミ箱）|Delete \(Trash\)/ }).click();
+    await page.getByRole("alertdialog").getByRole("button", { name: "OK" }).click();
 
     await expect.poll(() => labelsOf(page).then((l) => l["/home/user/work/box"])).toBeUndefined();
     await expect.poll(() => tagsOf(page).then((t) => t["/home/user/work/box/inner.txt"])).toBeUndefined();

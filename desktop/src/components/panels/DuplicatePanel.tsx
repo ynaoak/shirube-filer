@@ -1,3 +1,4 @@
+import { confirmDialog } from "../../lib/confirmDialog";
 import { useState, useCallback } from "react";
 import { useTranslation } from "react-i18next";
 import { invoke } from "@tauri-apps/api/core";
@@ -76,7 +77,7 @@ export default function DuplicatePanel({ currentPath, onClose }: Props) {
       }
     }
     if (toDelete.length === 0) return;
-    if (!confirm(t("duplicatePanel.confirmDelete", { count: toDelete.length }))) return;
+    if (!(await confirmDialog({ message: t("duplicatePanel.confirmDelete", { count: toDelete.length }) }))) return;
     setBusy(true);
     const errors: string[] = [];
     const deleted: string[] = [];

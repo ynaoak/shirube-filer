@@ -47,3 +47,29 @@ export function paneDensity(width: number): PaneDensity {
   if (width < 480) return "compact";
   return "comfortable";
 }
+
+/** 一覧上部のツールバー（検索欄・フィルタチップ・操作ボタンの 1 行）の畳み方。 */
+export type ToolbarLayout = {
+  /** フィルタチップ: ラベル付き / アイコンのみ / 畳む（ボタンで 2 行目に開く） */
+  chips: "labels" | "icons" | "folded";
+  /** 副次ボタン（ツリーマップ・ペイン同期） */
+  showSecondary: boolean;
+  /** 新規フォルダ/ファイル */
+  showCreate: boolean;
+};
+
+/**
+ * 1 行に全部を並べるため、列などの密度（paneDensity）とは別の閾値を使う。
+ * アイコン 1.5 倍（ボタン 1 個あたり約 28px）を前提にした値:
+ *  - 1040px: ラベル付きチップ（約 600px）と検索欄・操作ボタンが並ぶ下限
+ *  - 640px:  アイコンのみのチップ（約 280px）でも検索欄を潰さない下限
+ *  - 400px:  副次ボタンまで出して検索欄が約 100px 残る下限
+ *  - 320px:  新規作成まで出せる下限（右クリックと ⌘N でも作成できる）
+ */
+export function toolbarLayout(width: number): ToolbarLayout {
+  return {
+    chips: width >= 1040 ? "labels" : width >= 640 ? "icons" : "folded",
+    showSecondary: width >= 400,
+    showCreate: width >= 320,
+  };
+}

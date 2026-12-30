@@ -148,9 +148,11 @@ export default function S3Panel({ currentPath }: AddonProps) {
   const [prefix, setPrefix] = useState<string>("");
   const [entries, setEntries] = useState<S3Entry[]>([]);
   const [selected, setSelected] = useState<Set<string>>(new Set());
+  // 削除の確認中の選択。選択が変わると一致しなくなり、確認は取り下げられる。
+  // window.confirm は Tauri では待たずに先へ進むので使わない。
+  const [deleteAsk, setDeleteAsk] = useState<typeof selected | null>(null);
   const [status, setStatus] = useState<Status>("idle");
   const [message, setMessage] = useState<string>("");
-  const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
 
   // ---- profile management ----
 
@@ -296,6 +298,7 @@ export default function S3Panel({ currentPath }: AddonProps) {
   };
 
   const deleteSelected = async () => {
+    setDeleteAsk(null);
     if (!activeProfile || selected.size === 0) return;
     setStatus("transferring"); setMessage(`削除中... (0/${selected.size})`);
     let done = 0;
@@ -527,10 +530,17 @@ export default function S3Panel({ currentPath }: AddonProps) {
                 ↓ ダウンロード {selected.size > 0 ? `(${selected.size})` : ""}
               </button>
               <button onClick={upload} disabled={busy} style={btn("secondary", busy)}>↑ アップロード</button>
-              <button onClick={deleteSelected} disabled={selected.size === 0 || busy} style={btn("danger", selected.size === 0 || busy)}>
+              <button onClick={() => setDeleteAsk(selected)} disabled={selected.size === 0 || busy} style={btn("danger", selected.size === 0 || busy)}>
                 削除 {selected.size > 0 ? `(${selected.size})` : ""}
               </button>
             </div>
+            {deleteAsk === selected && selected.size > 0 && (
+              <div role="alertdialog" style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap", padding: "4px 8px", color: "#fca5a5" }}>
+                <span>選択した {selected.size} 件を削除しますか？</span>
+                <button autoFocus onClick={() => setDeleteAsk(null)} style={btn("secondary")}>キャンセル</button>
+                <button onClick={deleteSelected} disabled={busy} style={btn("danger", busy)}>削除する</button>
+              </div>
+            )}
 
             {/* ステータス */}
             {message && (

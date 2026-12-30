@@ -1,3 +1,4 @@
+import { confirmDialog } from "../../lib/confirmDialog";
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -86,7 +87,7 @@ export default function OrganizeRequestDialog({ folder, onClose, onPlan, onOpenA
     let proceed = true;
     try {
       const low = lowRamActiveModel(await invoke<ModelRamStatus[]>("llm_models"));
-      if (low) proceed = window.confirm(t("organizeRequest.lowRamConfirm", { name: low.name, ram: low.minRamGb }));
+      if (low) proceed = await confirmDialog({ message: t("organizeRequest.lowRamConfirm", { name: low.name, ram: low.minRamGb }) });
     } catch {
       // 判定できなくても実行はできる（モデル未設定などは実行時のエラーで伝える）
     }

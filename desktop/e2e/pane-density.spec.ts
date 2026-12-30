@@ -8,6 +8,8 @@ import { test, expect } from "./support/fixtures";
  *  - 任意列（サイズ・更新日）に押されて名前列がほぼ消える
  *  - 検索欄が「ファイ」まで縮む
  * という状態になっていた。ペイン幅を ResizeObserver で見て畳む。
+ * 検索欄・フィルタチップ・操作ボタンは 1 行で、ペイン幅 1040px 以上はラベル付き、
+ * 640px 以上はアイコンのみ、未満はボタンで 2 行目に開く（toolbarLayout）。
  *
  * ここでは分割 UI を操作する代わりにビューポートを縮める。ペインの実幅が
  * 変わる点は同じで、同じ ResizeObserver の経路を通る。
@@ -88,12 +90,58 @@ test.describe("pane density", () => {
     await openDir(page);
     await expect(firstChip(page)).toContainText(/すべて|All/);
 
-    // ペイン幅 480px 未満でラベルを畳む（ビューポート 700 ≒ ペイン 434）
-    await page.setViewportSize({ width: 700, height: 900 });
+    // ペイン幅 1040px 未満でラベルを畳む（ビューポート 1000 ≒ ペイン 734）
+    await page.setViewportSize({ width: 1000, height: 900 });
     // アイコン（Material Symbols のリガチャ文字）だけが残り、ラベル文字は消える。
     // ボタン自体とアクセシブル名（title / aria-label）は残す。
     await expect.poll(() => firstChip(page).innerText()).not.toMatch(/すべて|All/);
     await expect(firstChip(page)).toBeVisible();
+  });
+
+  test("wide pane puts search, chips and new-folder on a single row", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await openDir(page);
+
+    const toolbar = page.locator("[data-toolbar-row]");
+    const centerY = async (l: ReturnType<Page["locator"]>) => {
+      const box = (await l.boundingBox())!;
+      return box.y + box.height / 2;
+    };
+    const search = await centerY(toolbar.locator("input"));
+    const chip = await centerY(firstChip(page));
+    const newFolder = await centerY(toolbar.locator('button[title$="(Ctrl+Shift+N)"]'));
+    expect(Math.abs(search - chip)).toBeLessThanOrEqual(3);
+    expect(Math.abs(search - newFolder)).toBeLessThanOrEqual(3);
+  });
+
+  test("folds the chips into a toggle in a narrow pane", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await openDir(page);
+    // ビューポート 700 ≒ ペイン 434
+    await page.setViewportSize({ width: 700, height: 900 });
+    await expect(firstChip(page)).toHaveCount(0);
+
+    await page.locator("[data-filter-row-toggle]").click();
+    await expect(firstChip(page)).toBeVisible();
+    // 480px 未満の 2 行目はアイコンのみ
+    await expect.poll(() => firstChip(page).innerText()).not.toMatch(/すべて|All/);
+  });
+
+  test("toolbar buttons never overflow the pane", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await openDir(page);
+    for (const width of [1440, 1000, 700, 620, 470]) {
+      await page.setViewportSize({ width, height: 900 });
+      // チップの横スクロール領域の中身は対象外（溢れたらそこだけスクロールする）
+      await expect.poll(() => page.locator("[data-toolbar-row]").evaluate((row) => {
+        // 基準はペインの右端（470px ではペインの最小幅がビューポートより広くなる）
+        const limit = row.getBoundingClientRect().right;
+        return [...row.querySelectorAll("button")]
+          .filter((b) => !b.closest("[data-chip-scroll]"))
+          .filter((b) => b.getBoundingClientRect().right > limit + 0.5)
+          .map((b) => b.title);
+      }), { message: `viewport ${width}` }).toEqual([]);
+    }
   });
 
   test("narrow pane drops low-priority columns to keep the name readable", async ({ page }) => {

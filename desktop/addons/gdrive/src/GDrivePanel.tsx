@@ -130,6 +130,9 @@ export default function GDrivePanel({ currentPath }: AddonProps) {
   const [folderStack, setFolderStack] = useState<FolderItem[]>([]);
   const [entries, setEntries] = useState<GDriveEntry[]>([]);
   const [selected, setSelected] = useState<Set<string>>(new Set());
+  // 削除の確認中の選択。選択が変わると一致しなくなり、確認は取り下げられる。
+  // window.confirm は Tauri では待たずに先へ進むので使わない。
+  const [deleteAsk, setDeleteAsk] = useState<typeof selected | null>(null);
   const [status, setStatus] = useState<Status>("idle");
   const [message, setMessage] = useState("");
   const [newFolderName, setNewFolderName] = useState("");
@@ -334,6 +337,7 @@ export default function GDrivePanel({ currentPath }: AddonProps) {
   };
 
   const deleteSelected = async () => {
+    setDeleteAsk(null);
     if (!activeProfile || selected.size === 0) return;
     const accessToken = sessionTokens[activeProfile.id];
     if (!accessToken) { setStatus("error"); setMessage("接続が切れました。"); return; }
@@ -531,13 +535,20 @@ export default function GDrivePanel({ currentPath }: AddonProps) {
                 ↓ ダウンロード {selected.size > 0 ? `(${selected.size})` : ""}
               </button>
               <button onClick={upload} disabled={busy} style={btn("secondary", busy)}>↑ アップロード</button>
-              <button onClick={deleteSelected} disabled={selected.size === 0 || busy} style={btn("danger", selected.size === 0 || busy)}>
+              <button onClick={() => setDeleteAsk(selected)} disabled={selected.size === 0 || busy} style={btn("danger", selected.size === 0 || busy)}>
                 ゴミ箱 {selected.size > 0 ? `(${selected.size})` : ""}
               </button>
               <button onClick={() => setShowNewFolder(v => !v)} disabled={busy} style={btn("secondary", busy)}>
                 + フォルダ
               </button>
             </div>
+            {deleteAsk === selected && selected.size > 0 && (
+              <div role="alertdialog" style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap", padding: "4px 8px", color: "#fca5a5" }}>
+                <span>選択した {selected.size} 件をゴミ箱へ移動しますか？フォルダは中身ごと移動されます。</span>
+                <button autoFocus onClick={() => setDeleteAsk(null)} style={btn("secondary")}>キャンセル</button>
+                <button onClick={deleteSelected} disabled={busy} style={btn("danger", busy)}>削除する</button>
+              </div>
+            )}
 
             {/* 新規フォルダ入力 */}
             {showNewFolder && (

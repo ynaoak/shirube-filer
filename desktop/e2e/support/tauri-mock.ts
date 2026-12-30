@@ -20,7 +20,8 @@ export function installTauriMock(): void {
     // ReadDirResult = { path, entries: [] }
     read_dir: { path: "/home/user", entries: [] },
     load_ui_settings: "", // 空文字 → 既定設定
-    load_tags: null,
+    load_tags: {},
+    load_color_labels: {},
     load_rules: [],
     load_sync_jobs: [],
     load_bookmarks: [],
@@ -36,6 +37,11 @@ export function installTauriMock(): void {
     paths_exist: [],
     get_ui_settings_path: "/home/user/.config/shirube-filer/settings.json",
   };
+
+  // 実アプリの dialog プラグインは window.confirm を非同期版に差し替え、権限が無くて失敗する。
+  // ブラウザ標準の確認ダイアログのままだと、確認が素通りする不具合を見逃す。
+  window.confirm = (() =>
+    Promise.reject(new Error("plugin:dialog|confirm not allowed"))) as unknown as typeof window.confirm;
 
   let cbId = 0;
 

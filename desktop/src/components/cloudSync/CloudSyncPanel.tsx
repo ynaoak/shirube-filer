@@ -1,7 +1,10 @@
+import { confirmDialog } from "../../lib/confirmDialog";
 import { useState, useCallback, useEffect, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { useSyncJobs, newSyncJob, type CloudSyncJob, type SyncProvider } from "../../store/syncStore";
-import { runAutoSync, startOauthConnect, cancelOauthConnect, clearTokenCache } from "../../lib/cloudSyncEngine";
+import { runAutoSync, syncedSnapshot, confirmRemoteDeletes, startOauthConnect, cancelOauthConnect, clearTokenCache, type RemoteEntry } from "../../lib/cloudSyncEngine";
+import { withJobLock } from "../../lib/jobLock";
+import PendingDeleteDialog from "./PendingDeleteDialog";
 import { openCloudBrowserWindow } from "../../lib/cloudBrowser";
 import SyncHistoryView from "./SyncHistoryView";
 import { recordSyncHistory, openSyncLogWindow } from "../../lib/syncHistory";
@@ -36,6 +39,12 @@ type JobState = {
 };
 const defaultJobState = (): JobState => ({ loading: false, progress: "", errorLines: [] });
 
+/** クラウド側の削除の確認待ち。localPath はどのフォルダと比べた結果かを覚えておく。 */
+type PendingDeletes = { localPath: string; entries: RemoteEntry[] };
+
+const stillPending = (job: CloudSyncJob | undefined, pending: PendingDeletes) =>
+  !!job && job.enabled && job.deletePropagation && job.syncMode !== "download" && job.localPath === pending.localPath;
+
 // ── component ────────────────────────────────────────────────────────
 type Props = {
   /** パネル右上の × から閉じる（ActivityBar のトグルと同じ導線） */
@@ -47,6 +56,11 @@ export default function CloudSyncPanel({ onClose }: Props = {}) {
   const { jobs, loaded, addJob, updateJob, removeJob, moveJob } = useSyncJobs();
   const [state, setState] = useState<Record<string, JobState>>({});
   const pollingRefs = useRef<Record<string, ReturnType<typeof setInterval>>>({});
+  const [pending, setPending] = useState<Record<string, PendingDeletes>>({});
+  // 開いている確認ダイアログ。一覧は開いた時点のものに固定する。
+  const [review, setReview] = useState<(PendingDeletes & { jobId: string }) | null>(null);
+  // 実行中の確認。別の確認の表示に影響しないよう、対象ごとに覚える
+  const [running, setRunning] = useState<{ review: object; action: "delete" | "keep" } | null>(null);
 
   // 接続設定ポップアップを開いているジョブの id（null = 非表示）。
   const [settingsJobId, setSettingsJobId] = useState<string | null>(null);
@@ -95,9 +109,10 @@ export default function CloudSyncPanel({ onClose }: Props = {}) {
       if (j.group === oldName) updateJob(j.id, { group: newName || undefined });
     }
   };
-  const handleUngroup = (name: string) => {
-    if (!window.confirm(t("cloudSync.ungroupConfirm", { name }))) return;
-    for (const j of jobs) {
+  const handleUngroup = async (name: string) => {
+    if (!(await confirmDialog({ message: t("cloudSync.ungroupConfirm", { name }) }))) return;
+    // 確認中に同期で接続が更新されうるので、最新の一覧を使う
+    for (const j of jobsRef.current) {
       if (j.group === name) updateJob(j.id, { group: undefined });
     }
   };
@@ -113,20 +128,47 @@ export default function CloudSyncPanel({ onClose }: Props = {}) {
   const jobsRef = useRef(jobs);
   useEffect(() => { jobsRef.current = jobs; }, [jobs]);
 
+  // 反映の対象でなくなった接続の確認待ちは捨てる
+  useEffect(() => {
+    setPending((prev) => {
+      const kept = Object.entries(prev).filter(([id, p]) => stillPending(jobs.find((j) => j.id === id), p));
+      return kept.length === Object.keys(prev).length ? prev : Object.fromEntries(kept);
+    });
+  }, [jobs]);
+
+  // ロックを放した直後の処理が古い値を読まないよう、ref も同時に更新する
+  const applyJob = useCallback((id: string, patch: Partial<CloudSyncJob>) => {
+    jobsRef.current = jobsRef.current.map((j) => (j.id === id ? { ...j, ...patch } : j));
+    updateJob(id, patch);
+  }, [updateJob]);
+
+  const setJobPending = useCallback((id: string, next: PendingDeletes | null) => {
+    setPending((prev) => {
+      const { [id]: _, ...rest } = prev;
+      return next && next.entries.length > 0 ? { ...rest, [id]: next } : rest;
+    });
+  }, []);
+
   // syncMode に応じて download / upload / bidirectional を自動実行する。
   // 引数の jobId から jobsRef で最新の job を引き、設定変更後も次回ポーリングで反映する。
-  const runAuto = useCallback(async (jobId: string) => {
+  // 同じ接続の同期や削除が実行中（別ウィンドウを含む）なら、この回は飛ばす
+  const runAuto = useCallback((jobId: string) => withJobLock(jobId, async () => {
     const job = jobsRef.current.find((j) => j.id === jobId);
     if (!job || !job.enabled || job.autoDownloadInterval === 0) return;
     try {
       const res = await runAutoSync(job);
       const patch: Partial<CloudSyncJob> = { lastSyncedAt: Math.floor(Date.now() / 1000) };
-      if (res.nextSnapshot) patch.lastSyncedPaths = res.nextSnapshot;
+      const current = jobsRef.current.find((j) => j.id === jobId);
+      const snapshot = syncedSnapshot(job, current, res.nextSnapshot);
+      if (snapshot) patch.lastSyncedPaths = snapshot;
       if (res.ok > 0) {
         showToast(t("cloudSync.autoSyncDone", { name: job.name, mode: t(SYNC_MODE_KEY[job.syncMode]), count: res.ok }));
       }
       // 削除反映スナップショットは ok===0 でも更新する（次回の削除検出基準のため）。
-      updateJob(job.id, patch);
+      applyJob(job.id, patch);
+      setJobPending(job.id, { localPath: job.localPath, entries: res.pendingRemoteDeletes });
+      // 前回の中止・失敗の表示を残すと、直ったかどうか分からない
+      patchState(job.id, { errorLines: [] });
     } catch (e) {
       // ポーリング失敗でユーザーを中断しない（トーストは出さない）が、
       // 原因調査のためエラーログには残す（同期エラーログウィンドウで閲覧可能）。
@@ -137,7 +179,62 @@ export default function CloudSyncPanel({ onClose }: Props = {}) {
       });
       patchState(job.id, { errorLines: [String(e)] });
     }
-  }, [updateJob]);
+  }), [applyJob, setJobPending, patchState, t]);
+
+  /** 確認済みのファイルを、前回の同期記録から外す。 */
+  const forgetSynced = useCallback((jobId: string, localPath: string, relPaths: string[]) => {
+    const job = jobsRef.current.find((j) => j.id === jobId);
+    if (!job || job.localPath !== localPath || relPaths.length === 0) return;
+    const drop = new Set(relPaths);
+    applyJob(jobId, { lastSyncedPaths: (job.lastSyncedPaths ?? []).filter((p) => !drop.has(p)) });
+    setPending((prev) => {
+      const p = prev[jobId];
+      if (!p) return prev;
+      const entries = p.entries.filter((e) => !drop.has(e.relPath));
+      const { [jobId]: _, ...rest } = prev;
+      return entries.length > 0 ? { ...rest, [jobId]: { ...p, entries } } : rest;
+    });
+  }, [applyJob]);
+
+  const keepInCloud = async () => {
+    if (!review) return;
+    const { jobId, localPath, entries } = review;
+    setRunning({ review, action: "keep" });
+    // 実行中の同期が記録を上書きしないよう、終わるのを待つ
+    await withJobLock(jobId, async () => forgetSynced(jobId, localPath, entries.map((e) => e.relPath)), { wait: true });
+    setReview((current) => (current === review ? null : current));
+  };
+
+  const deleteFromCloud = async () => {
+    if (!review) return;
+    const { jobId, localPath, entries } = review;
+    setRunning({ review, action: "delete" });
+    await withJobLock(jobId, async () => {
+      const job = jobsRef.current.find((j) => j.id === jobId);
+      if (!job?.enabled) return;
+      // 別のフォルダと比べると、すべて「ローカルに無い」ことになってしまう
+      if (job.localPath !== localPath) {
+        showToast(t("cloudSync.pendingLocalChanged"));
+        return;
+      }
+      try {
+        const res = await confirmRemoteDeletes(job, entries);
+        forgetSynced(jobId, localPath, res.dropPaths);
+        patchState(jobId, { errorLines: res.errors });
+        showToast(t("cloudSync.pendingResult", { deleted: res.deleted, skipped: res.skipped }));
+      } catch (e) {
+        recordSyncHistory({
+          ts: Math.floor(Date.now() / 1000),
+          jobId, jobName: job.name, provider: job.provider,
+          direction: "sync", name: job.name, status: "error", error: String(e),
+        });
+        patchState(jobId, { errorLines: [String(e)] });
+      }
+    }, { wait: true });
+    setReview((current) => (current === review ? null : current));
+    // 見送った分の表示を最新にする
+    void runAuto(jobId);
+  };
 
   // ポーリングのスケジュールに使う安定キー: id|enabled|interval のみで構成する。
   // 内容（パスワード等）の更新で再スケジュールしない（runAuto は ref で最新を引く）。
@@ -271,6 +368,8 @@ export default function CloudSyncPanel({ onClose }: Props = {}) {
         key={job.id}
         job={job}
         s={s}
+        pendingCount={pending[job.id]?.entries.length ?? 0}
+        onReview={() => pending[job.id] && setReview({ jobId: job.id, ...pending[job.id] })}
         onChange={(patch) => updateJob(job.id, patch)}
         onRemove={() => confirmConnectionRemoval(
           t("cloudSync.confirmDelete", { name: job.name }),
@@ -491,6 +590,18 @@ export default function CloudSyncPanel({ onClose }: Props = {}) {
         {t("cloudSync.footerNote")}
       </div>
 
+      {review && (
+        <PendingDeleteDialog
+          name={jobs.find((j) => j.id === review.jobId)?.name ?? ""}
+          paths={review.entries.map((e) => e.relPath)}
+          redownloads={jobs.find((j) => j.id === review.jobId)?.syncMode === "bidirectional"}
+          busy={running?.review === review ? running.action : null}
+          onDelete={() => void deleteFromCloud()}
+          onKeep={() => void keepInCloud()}
+          onLater={() => setReview(null)}
+        />
+      )}
+
       {/* 接続設定ポップアップ */}
       {settingsJob && (
         <ConnectionSettingsDialog
@@ -509,10 +620,12 @@ export default function CloudSyncPanel({ onClose }: Props = {}) {
 
 // ── JobCard ────────────────────────────────────────────────────────────
 function JobCard({
-  job, s, onChange, onRemove, onOpenSettings, onOpenBrowser,
+  job, s, pendingCount, onReview, onChange, onRemove, onOpenSettings, onOpenBrowser,
   dragging, dropIndicator, onDragStart, onDragEnd, onDragOverCard, onDropCard,
 }: {
   job: CloudSyncJob; s: JobState;
+  pendingCount: number;
+  onReview: () => void;
   onChange: (p: Partial<CloudSyncJob>) => void;
   onRemove: () => void; onOpenSettings: () => void;
   onOpenBrowser: () => void;
@@ -628,10 +741,20 @@ function JobCard({
         <div className="px-3 pb-1 text-[10px] truncate" style={{ color: "var(--kf-text-muted)" }}>{s.progress}</div>
       )}
 
+      {pendingCount > 0 && (
+        <div className="mx-3 mb-2 flex items-center gap-1.5 text-[10px]" style={{ color: "var(--kf-warning)" }}>
+          <Icon name="delete_forever" size={12} />
+          <span className="flex-1">{t("cloudSync.pendingDeletes", { count: pendingCount })}</span>
+          <button onClick={onReview} className="rounded px-2 py-0.5 hover:opacity-80" style={{ border: "1px solid var(--kf-border)", color: "var(--kf-accent)" }}>
+            {t("cloudSync.pendingReview")}
+          </button>
+        </div>
+      )}
+
       {/* Errors（省略表示。全文はログウィンドウで） */}
       {s.errorLines.length > 0 && (
         <div className="mx-3 mb-2 rounded px-2 py-1 text-[10px]" style={{ backgroundColor: "var(--kf-error-bg)", color: "#fca5a5" }}>
-          {s.errorLines.map((e, i) => <div key={i} className="truncate">{e}</div>)}
+          {s.errorLines.map((e, i) => <div key={i} className="truncate" title={e}>{e}</div>)}
           <button
             onClick={() => void openSyncLogWindow()}
             className="flex items-center gap-1 mt-0.5 hover:opacity-80"

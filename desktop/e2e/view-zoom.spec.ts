@@ -51,9 +51,12 @@ const list = (page: Page) => page.locator('[data-testid="file-list"]').first();
 async function currentView(page: Page): Promise<"details" | "compact" | "grid-small" | "grid-large"> {
   return page.evaluate(() => {
     const el = document.querySelector('[data-testid="file-list"]')!;
-    if (el.querySelector("[data-file-content]")) return "details" as const;
+    // コンテンツ面（data-file-content）はどの表示にもあるため、タイルの有無で先に見分ける。
     const tile = el.querySelector("[data-grid-item]") as HTMLElement | null;
-    if (!tile) throw new Error("タイルも詳細表示も見つからない");
+    if (!tile) {
+      if (el.querySelector("[data-file-content] [data-name-cell]")) return "details" as const;
+      throw new Error("タイルも詳細表示も見つからない");
+    }
     // サムネイル表示は縦積み、一覧表示は横並び。
     const thumb = tile.firstElementChild as HTMLElement;
     const side = thumb.getBoundingClientRect().width;

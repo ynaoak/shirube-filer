@@ -142,7 +142,8 @@ export function dimensionalIconArt(kind: FileIconKind, uid: string): Dimensional
   // ── 紙もの（ファイル）─────────────────────────────────────────────
   // 一覧では 16px で描かれるため、白い紙に小さな色帯を添えるだけでは種別を
   // 見分けられない。紙面そのものを種別色にして色の面積を稼ぎ、折り返した角を
-  // 濃くして厚みを出す。中の白い横線は「書かれた中身」を示す記号。
+  // 濃くして厚みを出す。色が近い種類（コードと Word 等）もあるので、紙の中の
+  // 白い印の形でも描き分ける（paperMark）。
   const paper = `pg-${uid}`;
   const fold = `fg-${uid}`;
   return {
@@ -179,10 +180,58 @@ export function dimensionalIconArt(kind: FileIconKind, uid: string): Dimensional
       // 折り返した角。白く起こして裏面に見せ、境目に影を落とす。
       { tag: "path", d: "M14 2l5 5h-3.6A1.4 1.4 0 0 1 14 5.6z", fill: `url(#${fold})` },
       { tag: "path", d: "M14 2l5 5h-1.1L14 3.1z", fill: "#000", opacity: 0.14 },
-      // 中身を示す横線。
-      { tag: "rect", x: 7.6, y: 11.2, width: 8.8, height: 1.5, rx: 0.75, fill: "#fff", opacity: 0.85 },
-      { tag: "rect", x: 7.6, y: 14.2, width: 8.8, height: 1.5, rx: 0.75, fill: "#fff", opacity: 0.85 },
-      { tag: "rect", x: 7.6, y: 17.2, width: 5.6, height: 1.5, rx: 0.75, fill: "#fff", opacity: 0.85 },
+      // 種類を示す白い印。
+      ...paperMark(kind),
     ],
   };
+}
+
+const MARK = "#fff";
+const MARK_OPACITY = 0.95;
+
+const solid = (d: string): Shape => ({ tag: "path", d, fill: MARK, opacity: MARK_OPACITY });
+// 角の丸めは指定できないので、折れ線は区間ごとに M で切り、丸い線端を重ねて角にする
+// （一続きにすると W などの鋭い角が飛び出す）。
+const line = (d: string, strokeWidth = 2): Shape => ({
+  tag: "path", d, fill: "none", stroke: MARK, strokeWidth, opacity: MARK_OPACITY,
+});
+const bar = (x: number, y: number, width: number, height: number, rx: number): Shape => ({
+  tag: "rect", x, y, width, height, rx, fill: MARK, opacity: MARK_OPACITY,
+});
+const dot = (cx: number, cy: number, r: number) =>
+  `M${cx} ${cy - r}a${r} ${r} 0 1 0 0 ${r * 2}a${r} ${r} 0 1 0 0 ${-r * 2}z`;
+
+/**
+ * 紙の中の印。16px で潰れないよう太い形だけにし、右上の折り返し（y < 8.5）には
+ * 重ねない。generic は白紙のまま。
+ */
+function paperMark(kind: FileIconKind): Shape[] {
+  switch (kind) {
+    case "text": // 横書きの行
+      return [bar(7.6, 11.2, 8.8, 1.5, 0.75), bar(7.6, 14.2, 8.8, 1.5, 0.75), bar(7.6, 17.2, 5.6, 1.5, 0.75)];
+    case "image": // 太陽と山
+      return [solid(dot(9.4, 10.8, 1.7)), solid("M6.8 18.8l3.5-5.4 2.3 3 1.8-2.3 2.8 4.7z")];
+    case "video": // 再生の三角
+      return [solid("M9 9.6v8.8l8-4.4z")];
+    case "audio": // 連桁の音符
+      return [line("M10.3 17V10.4L15.9 9M15.9 9v6.6", 1.8), solid(dot(8.9, 17.1, 1.8)), solid(dot(14.5, 15.7, 1.8))];
+    case "archive": // ファスナー（左右交互の歯と引き手）
+      return [
+        bar(9.7, 8.5, 2.4, 1.6, 0.3), bar(11.9, 10.1, 2.4, 1.6, 0.3),
+        bar(9.7, 11.7, 2.4, 1.6, 0.3), bar(11.9, 13.3, 2.4, 1.6, 0.3),
+        bar(9.8, 15.4, 4.4, 3.8, 1.2),
+      ];
+    case "pdf": // 文書の枠と帯（他社ロゴに似せないため、独自の四角い形にする）
+      return [line("M8 9.4h8M16 9.4v9M16 18.4H8M8 18.4v-9", 1.6), bar(6.8, 12.4, 10.4, 3, 0.6)];
+    case "code": // < >
+      return [line("M10.2 10.8L7.4 14M7.4 14l2.8 3.2M13.8 10.8L16.6 14M16.6 14l-2.8 3.2")];
+    case "word": // W
+      return [line("M7.6 10.4L9.6 18M9.6 18L12 11.8M12 11.8L14.4 18M14.4 18L16.4 10.4", 1.8)];
+    case "excel": // X
+      return [line("M8.8 10.2l6.4 8M15.2 10.2l-6.4 8", 2.1)];
+    case "ppt": // P
+      return [line("M9.6 18.2V10M9.6 10h3.6a2.7 2.7 0 0 1 0 5.4H9.6", 2.1)];
+    default:
+      return [];
+  }
 }

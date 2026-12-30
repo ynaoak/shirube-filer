@@ -51,3 +51,18 @@ export async function secretGet(account: string): Promise<string | null> {
 export async function secretDelete(account: string): Promise<void> {
   await getInvoke()("secret_delete", { account });
 }
+
+export async function dialogOpen(options?: {
+  title?: string;
+  defaultPath?: string;
+  filters?: Array<{ name: string; extensions: string[] }>;
+}): Promise<string | null> {
+  const result = await getInvoke()("plugin:dialog|open", {
+    multiple: false,
+    directory: false,
+    title: options?.title ?? null,
+    defaultPath: options?.defaultPath ?? null,
+    filters: options?.filters ?? null,
+  });
+  return result as string | null;
+}

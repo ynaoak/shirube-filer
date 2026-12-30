@@ -129,3 +129,67 @@ describe("CLOSE_TAB", () => {
     expect((root as PaneNode).tabs.map((t) => t.id)).toEqual(["f1", "f2"]);
   });
 });
+
+describe("REMAP_PATHS", () => {
+  const at = (id: string, path: string, title: string, history: string[] = [path]): Tab => ({
+    id,
+    paneType: "file",
+    title,
+    path,
+    history,
+    historyIndex: history.length - 1,
+  });
+  const remap = (ws: Workspace, from: string, to: string) =>
+    layoutReducer(ws, { type: "REMAP_PATHS", from, to });
+  const tabsOf = (node: LayoutNode): Tab[] =>
+    node.type === "pane" ? node.tabs : node.children.flatMap(tabsOf);
+
+  it("非アクティブなグループと入れ子の分割にも適用し、履歴も付け替える", () => {
+    const ws = workspace(
+      split("s", [
+        pane("p1", [at("t1", "/w/box", "box", ["/w", "/w/box", "/w/foobar"])]),
+        split("s2", [pane("p2", [at("t2", "/w/box/sub", "sub")]), pane("p3", [at("t3", "/w", "w")])]),
+      ]),
+      pane("p4", [at("t4", "/w/box", "box")]),
+    );
+    const next = remap(ws, "/w/box", "/w/crate");
+    const [t1, t2, t3] = tabsOf(next.groups[0].root);
+    expect(t1).toMatchObject({ path: "/w/crate", title: "crate", history: ["/w", "/w/crate", "/w/foobar"], historyIndex: 2 });
+    expect(t2).toMatchObject({ path: "/w/crate/sub", title: "sub", history: ["/w/crate/sub"] });
+    expect(t3).toBe(tabsOf(ws.groups[0].root)[2]);
+    expect(tabsOf(next.groups[1].root)[0]).toMatchObject({ path: "/w/crate", title: "crate" });
+  });
+
+  it("自分で変えた題名は残す", () => {
+    const next = remap(workspace(pane("p", [at("t", "/w/box", "作業")])), "/w/box", "/w/crate");
+    expect(tabsOf(next.groups[0].root)[0]).toMatchObject({ path: "/w/crate", title: "作業" });
+  });
+
+  it("アーカイブ内のパスは、ディスク側だけ付け替える", () => {
+    const next = remap(
+      workspace(
+        pane("p", [
+          at("t", "archive:///w/box/a.zip!/in/box", "box"),
+          at("u", "archive:///w/box.zip!/", "box.zip"),
+        ]),
+      ),
+      "/w/box.zip",
+      "/w/new.zip",
+    );
+    const [t, u] = tabsOf(next.groups[0].root);
+    expect(t).toMatchObject({ path: "archive:///w/box/a.zip!/in/box" });
+    expect(u).toMatchObject({ path: "archive:///w/new.zip!/", title: "new.zip" });
+    const moved = remap(next, "/w/box", "/w/crate");
+    expect(tabsOf(moved.groups[0].root)[0]).toMatchObject({ path: "archive:///w/crate/a.zip!/in/box", title: "box" });
+  });
+
+  it("ターミナルの cwd も付け替える", () => {
+    const next = remap(workspace(pane("p", [terminalTab("t")])), "/home/u", "/home/v");
+    expect(tabsOf(next.groups[0].root)[0]).toMatchObject({ cwd: "/home/v", title: "t" });
+  });
+
+  it("変化が無ければ同一参照", () => {
+    const ws = workspace(split("s", [pane("p", [at("t", "/w/foobar", "foobar")]), pane("q", [terminalTab("u")])]));
+    expect(remap(ws, "/w/foo", "/w/bar")).toBe(ws);
+  });
+});

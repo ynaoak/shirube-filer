@@ -6,7 +6,8 @@ import { FileEntry, ReadDirResult } from "../../types/fs";
 import type { LayoutAction } from "../../store/layoutStore";
 import { APP_EVENTS } from "../../lib/appEvents";
 import { showToast } from "../../lib/toast";
-import { isArchivePath, archiveDisplayName, archiveDiskParentDir } from "../../lib/archive";
+import { isArchivePath, archiveDiskParentDir } from "../../lib/archive";
+import { remapTabPath, tabTitle } from "../../lib/tabPath";
 
 /** FS 変更通知による一覧の再読込を、この間隔より頻繁には行わない。 */
 const REFRESH_MIN_INTERVAL_MS = 500;
@@ -82,8 +83,8 @@ export function useDirEntries({
   // 上書きしてしまい、移動をキャンセルして別パスへ行っても元のパスへ引き戻される。
   // navigate / cancelNavigation のたびに採番し、世代が変わった結果はすべて破棄する。
   const navSeqRef = useRef(0);
-  /** 別ディレクトリへの移動が進行中か（同一ディレクトリの自動再読込を抑止する）。 */
-  const pendingNavRef = useRef(false);
+  /** 進行中の別ディレクトリへの移動（この間は同一ディレクトリの自動再読込を抑止する）。 */
+  const pendingNavRef = useRef<{ path: string; updateHistory: boolean; silent: boolean } | null>(null);
 
   // History management (refs for stable access inside callbacks)
   const historyRef = useRef<string[]>(initialHistory?.length ? initialHistory : []);
@@ -111,7 +112,7 @@ export function useDirEntries({
       const seq = ++navSeqRef.current;
       // Empty path → show home view (drive tile grid), don't invoke read_dir
       if (!path) {
-        pendingNavRef.current = false;
+        pendingNavRef.current = null;
         setLoading(false);
         setLoadingPath(null);
         setCurrentPath("");
@@ -119,7 +120,7 @@ export function useDirEntries({
         return;
       }
       if (!isSameDirRefresh) {
-        pendingNavRef.current = true;
+        pendingNavRef.current = { path, updateHistory, silent };
         setLoading(true);
         setLoadingPath(path);
         resetRef.current();
@@ -157,9 +158,7 @@ export function useDirEntries({
           tabId,
           patch: {
             path: result.path,
-            title: isArchivePath(result.path)
-              ? archiveDisplayName(result.path)
-              : (result.path.split(/[\\/]/).pop() || result.path),
+            title: tabTitle(result.path),
             history: historyRef.current,
             historyIndex: historyIndexRef.current,
           },
@@ -178,7 +177,7 @@ export function useDirEntries({
         // 古い世代の後始末で、進行中の読み込みのスケルトンを消さない。
         if (navSeqRef.current === seq) {
           if (!isSameDirRefresh) {
-            pendingNavRef.current = false;
+            pendingNavRef.current = null;
             setLoading(false);
             setLoadingPath(null);
           }
@@ -211,7 +210,7 @@ export function useDirEntries({
   // 結果を破棄し、直前の一覧・パスのまま操作を続けられるようにする。
   const cancelNavigation = useCallback(() => {
     navSeqRef.current++;
-    pendingNavRef.current = false;
+    pendingNavRef.current = null;
     setLoading(false);
     setLoadingPath(null);
     isSyncInitiatorRef.current = false;
@@ -234,8 +233,39 @@ export function useDirEntries({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []); // mount-only: initial directory load
 
+  // 移動/リネームへの追従。タブ側（REMAP_PATHS）と同じイベントの中で手元の状態も
+  // 書き換え、tabPath との食い違いによる移動や履歴の重複を起こさない。
   useEffect(() => {
-    if (tabPath && tabPath !== currentPath) {
+    const onMoved = (e: Event) => {
+      const { from, to } = (e as CustomEvent).detail as { from: string; to: string };
+      const remap = (p: string) => remapTabPath(p, from, to);
+      historyRef.current = historyRef.current.map(remap);
+
+      const current = currentPathRef.current;
+      const next = remap(current);
+      const pending = pendingNavRef.current;
+      if (next !== current) {
+        currentPathRef.current = next;
+        setCurrentPath(next);
+        setEntries((prev) => prev.map((entry) => {
+          const path = remap(entry.path);
+          return path === entry.path ? entry : { ...entry, path };
+        }));
+        // 選択は古いパスのままだと、後の操作が別の場所に効きかねない
+        resetRef.current();
+        // 古いパスの再読込が返ってきても反映しない
+        navSeqRef.current++;
+      }
+      if (pending && (next !== current || remap(pending.path) !== pending.path)) {
+        void navigate(remap(pending.path), pending.updateHistory, pending.silent);
+      }
+    };
+    window.addEventListener(APP_EVENTS.PATH_MOVED, onMoved);
+    return () => window.removeEventListener(APP_EVENTS.PATH_MOVED, onMoved);
+  }, [navigate]);
+
+  useEffect(() => {
+    if (tabPath && tabPath !== currentPath && tabPath !== pendingNavRef.current?.path) {
       navigate(tabPath);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -260,7 +290,8 @@ export function useDirEntries({
 
     const runRefresh = () => {
       timer = null;
-      if (disposed) return;
+      // 移動への追従で現在地が変わった直後は、まだ後始末前でも古いパスを読まない
+      if (disposed || currentPathRef.current !== currentPath) return;
       if (document.hidden) {
         deferred = true; // 見えていない間は描画しない（表示に戻ったときに反映）
         return;

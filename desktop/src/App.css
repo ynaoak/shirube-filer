@@ -161,6 +161,8 @@ select {
   --kf-ft-audio:   #059669;
   --kf-ft-archive: #b45309;
   --kf-ft-code:    #2563eb;
+  /* 新規フォルダのアイコン（CreateIcon）。フォルダと分かる黄系。 */
+  --kf-create-folder: #d97706;
 }
 .dark {
   --kf-ft-image:   #a78bfa;
@@ -168,6 +170,7 @@ select {
   --kf-ft-audio:   #34d399;
   --kf-ft-archive: #fbbf24;
   --kf-ft-code:    #60a5fa;
+  --kf-create-folder: #fbbf24;
 }
 
 /* ── Native-style scrollbars ─────────────────────────────────────────

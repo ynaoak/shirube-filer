@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { useTranslation } from "react-i18next";
 import { useModal } from "../../hooks/useModal";
 import { useFollowPathChange } from "../../hooks/useFollowPathChange";
+import { notifyPathsForgotten } from "../../lib/appEvents";
 import { useTags } from "../../store/tagStore";
 import { useColorLabels } from "../../store/colorLabelStore";
 import Icon from "../common/Icon";
@@ -209,6 +210,8 @@ export default function OrganizePreviewDialog({ plan, onLater, onDiscard, onCons
         getColorLabel: (path) => getColorLabel(path) ?? null,
         setColorLabel,
       });
+      // ゴミ箱行きはタグ・ラベルを残す（forgetPathMetadata を通らない）ので、検索結果へは別に知らせる
+      notifyPathsForgotten(steps.flatMap((s) => (s.kind === "trash" ? [s.path] : [])));
       if (steps.length > 0) {
         onPushUndo({ type: "batch", label: t("organize.undoLabel"), steps });
       }

@@ -36,9 +36,20 @@ export const APP_EVENTS = {
   /** サムネイルを破棄して再生成させる通知（手動リフレッシュ）。
    *  Thumbnail が受けて、自分のパスが含まれていれば再要求する。detail: { paths: string[] } */
   THUMBNAILS_INVALIDATED: "kf-thumbnails-invalidated",
+  /** 移動・リネームが成功したことの通知（検索結果の追従用）。detail: { from: string; to: string } */
+  PATH_MOVED: "kf-path-moved",
+  /** 削除が成功して項目が無くなったことの通知（検索結果の追従用）。detail: { paths: string[] }
+   *  PATHS_DELETED と分けるのは、あちらを受けた LayoutRoot が後始末をした結果として
+   *  これが出るため（同じ名前にすると循環する）。 */
+  PATHS_FORGOTTEN: "kf-paths-forgotten",
 } as const;
 
 /** メイン → 設定ウィンドウ（Tauri イベント）: 開いている設定ウィンドウのタブを切り替える。payload: タブ id */
 export const SETTINGS_OPEN_TAB_EVENT = "settings:open-tab";
+
+export function notifyPathsForgotten(paths: string[]): void {
+  if (paths.length === 0) return;
+  window.dispatchEvent(new CustomEvent(APP_EVENTS.PATHS_FORGOTTEN, { detail: { paths } }));
+}
 
 export type AppEventName = (typeof APP_EVENTS)[keyof typeof APP_EVENTS];

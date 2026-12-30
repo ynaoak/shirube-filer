@@ -4,6 +4,7 @@ import { convertFileSrc } from "@tauri-apps/api/core";
 import { isArchivePath, isArchiveFileName } from "../../lib/archive";
 import { useTranslation } from "react-i18next";
 import { APP_EVENTS } from "../../lib/appEvents";
+import { remapTabPath } from "../../lib/tabPath";
 import { hlColorsToStyle } from "../../lib/highlightTheme";
 import { highlightWithShiki, shikiLangForExt } from "../../lib/shikiHighlighter";
 import { useAppIsDark } from "../../hooks/useAppIsDark";
@@ -192,8 +193,24 @@ export default function PreviewPanel({ filePath, onClose, fill }: Props) {
   const [saving, setSaving] = useState(false);
   const [saveMessage, setSaveMessage] = useState<{ ok: boolean; text: string } | null>(null);
 
+  // 表示中のファイルが移動/リネームされただけのときは、編集中の内容を捨てない
+  const movedToRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!filePath) return;
+    const onMoved = (e: Event) => {
+      const { from, to } = (e as CustomEvent).detail as { from: string; to: string };
+      const next = remapTabPath(movedToRef.current ?? filePath, from, to);
+      if (next !== filePath) movedToRef.current = next;
+    };
+    window.addEventListener(APP_EVENTS.PATH_MOVED, onMoved);
+    return () => window.removeEventListener(APP_EVENTS.PATH_MOVED, onMoved);
+  }, [filePath]);
+
   // Reset edit mode when file changes
   useEffect(() => {
+    const moved = filePath !== null && movedToRef.current === filePath;
+    movedToRef.current = null;
+    if (moved) return;
     setIsEditing(false);
     setEditContent(null);
     setSaveMessage(null);

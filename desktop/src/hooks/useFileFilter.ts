@@ -3,6 +3,9 @@ import { invoke } from "@tauri-apps/api/core";
 import { FileEntry } from "../types/fs";
 import { FilterPreset, SortDir, SortKey } from "../types/fileListTypes";
 import { APP_EVENTS } from "../lib/appEvents";
+import { remapSearchResults, removeSearchResults, renamedEntry } from "../lib/pathMetadata";
+import { loadPins, savePins, PIN_KEY_PREFIX } from "../lib/pinnedPaths";
+import { onStorageChange } from "../lib/storedPlaces";
 import { useUiSettings } from "../store/uiSettingsStore";
 import { useColorLabels } from "../store/colorLabelStore";
 
@@ -254,15 +257,18 @@ export function useFileFilter({ entries, currentPath, tabId, gitStatusOf, tagsOf
     setGrepResults([]);
   }, [cancelBackendScan]);
 
-  // Load pinned paths for current directory
-  useEffect(() => {
-    const raw = localStorage.getItem(`kf-pinned-${currentPath}`);
-    const parsed: string[] = raw ? (JSON.parse(raw) as string[]) : [];
+  const reloadPins = useCallback(() => {
+    const stored = loadPins(currentPath);
     setPinnedPaths((prev) => {
-      if (prev.size === parsed.length && parsed.every((p) => prev.has(p))) return prev;
-      return new Set(parsed);
+      if (prev.size === stored.length && stored.every((p) => prev.has(p))) return prev;
+      return new Set(stored);
     });
   }, [currentPath]);
+
+  // Load pinned paths for current directory
+  useEffect(() => { reloadPins(); }, [reloadPins]);
+  // 他のウィンドウがピン留めを変えたら読み直す
+  useEffect(() => onStorageChange((key) => key.startsWith(PIN_KEY_PREFIX), reloadPins), [reloadPins]);
 
   // 検索語・検索モードをタブ単位で保存（再マウントされても復元できるようにする）
   useEffect(() => {
@@ -348,6 +354,29 @@ export function useFileFilter({ entries, currentPath, tabId, gitStatusOf, tagsOf
     };
   }, [searchMode, searchQuery, currentPath, cancelBackendScan]);
 
+  // 検索結果は検索語などが変わるまで取り直さないので、移動・リネーム・削除は
+  // ここで結果へ反映する（再走査はしない）。名前が検索語に一致しなくなっても残す。
+  useEffect(() => {
+    const onMoved = (e: Event) => {
+      const { from, to } = (e as CustomEvent).detail as { from: string; to: string };
+      setRecursiveResults((prev) => remapSearchResults(prev, from, to, currentPath, renamedEntry));
+      setGrepResults((prev) => remapSearchResults(prev, from, to, currentPath));
+      reloadPins();
+    };
+    const onForgotten = (e: Event) => {
+      const { paths } = (e as CustomEvent).detail as { paths: string[] };
+      setRecursiveResults((prev) => removeSearchResults(prev, paths));
+      setGrepResults((prev) => removeSearchResults(prev, paths));
+      reloadPins();
+    };
+    window.addEventListener(APP_EVENTS.PATH_MOVED, onMoved);
+    window.addEventListener(APP_EVENTS.PATHS_FORGOTTEN, onForgotten);
+    return () => {
+      window.removeEventListener(APP_EVENTS.PATH_MOVED, onMoved);
+      window.removeEventListener(APP_EVENTS.PATHS_FORGOTTEN, onForgotten);
+    };
+  }, [currentPath, reloadPins]);
+
   // Broadcast search query changes for BookmarkPanel (debounced, skip initial mount)
   const searchBroadcastMounted = useRef(false);
   useEffect(() => {
@@ -382,15 +411,15 @@ export function useFileFilter({ entries, currentPath, tabId, gitStatusOf, tagsOf
   }, [sortKey, sortDir, tabId]);
 
   const handleTogglePin = useCallback((paths: string[]) => {
-    setPinnedPaths((prev) => {
-      const next = new Set(prev);
-      const allPinned = paths.every((p) => next.has(p));
-      if (allPinned) paths.forEach((p) => next.delete(p));
-      else paths.forEach((p) => next.add(p));
-      localStorage.setItem(`kf-pinned-${currentPath}`, JSON.stringify(Array.from(next)));
-      return next;
-    });
-  }, [currentPath]);
+    // 別ペインのピンを消さないよう保存値を元にする。付けるか外すかは
+    // メニューの表示（この画面の状態）に合わせる。
+    const next = new Set(loadPins(currentPath));
+    const unpin = paths.every((p) => pinnedPaths.has(p));
+    if (unpin) paths.forEach((p) => next.delete(p));
+    else paths.forEach((p) => next.add(p));
+    savePins(currentPath, Array.from(next));
+    setPinnedPaths(next);
+  }, [currentPath, pinnedPaths]);
 
   // Git / タグの派生値はその列で並べているときだけ使う。他のキーで並べているときに
   // Git 状態やタグが変わっても、並び替えをやり直さないようにする。

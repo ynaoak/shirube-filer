@@ -125,6 +125,9 @@ export function installDemoMock(): void {
           throw new Error("demo: 保存済み設定なし（既定値を使用）");
 
         // ── クラウド同期 ────────────────────────────────────────────
+        case "load_tags":
+        case "load_color_labels":
+          return {};
         case "load_sync_jobs":
           return SYNC_JOBS;
         case "secret_get":

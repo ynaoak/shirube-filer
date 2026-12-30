@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback } from "react";
 import type { SftpConn, SftpEntry } from "./types";
-import { sftpListDir, sftpDownload, sftpUpload, secretSet, secretGet, secretDelete } from "./invoke";
+import { sftpListDir, sftpDownload, sftpUpload, secretSet, secretGet, secretDelete, dialogOpen } from "./invoke";
 
 type AddonProps = {
   paneId?: string;
@@ -206,7 +206,7 @@ export default function SftpPanel({ currentPath }: AddonProps) {
     // ファイル選択は currentPath のディレクトリからユーザーが指定する想定
     // ここでは簡易実装としてカレントパスのフォルダを直接アップロード対象にはせず
     // ユーザーに明示的なパス入力を求める
-    const localPath = window.prompt("アップロードするローカルファイルのフルパスを入力してください:");
+    const localPath = await dialogOpen({ title: "アップロードするファイルを選択" });
     if (!localPath) return;
     setStatus("transferring");
     setMessage("アップロード中...");
