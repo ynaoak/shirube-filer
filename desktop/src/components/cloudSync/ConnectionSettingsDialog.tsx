@@ -1,3 +1,4 @@
+import { confirmDialog } from "../../lib/confirmDialog";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
@@ -186,10 +187,11 @@ export default function ConnectionSettingsDialog({
             <input
               type="checkbox"
               checked={job.deletePropagation}
-              onChange={(e) => {
-                if (e.target.checked && !window.confirm(t("cloudSync.deleteSyncConfirm"))) return;
+              onChange={async (e) => {
+                const checked = e.target.checked;
+                if (checked && !(await confirmDialog({ message: t("cloudSync.deleteSyncConfirm") }))) return;
                 // 有効化時はスナップショットを今回基準でリセット（過去の削除を一括反映しない）。
-                change({ deletePropagation: e.target.checked, lastSyncedPaths: [] });
+                change({ deletePropagation: checked, lastSyncedPaths: [] });
               }}
               style={{ marginTop: 2 }}
             />

@@ -34,7 +34,7 @@ type Props = {
   onRefresh: () => void;
   syncNavEnabled: boolean;
   setSyncNavEnabled: React.Dispatch<React.SetStateAction<boolean>>;
-  /** 狭いペインでは副次的なボタンを畳み、検索欄に幅を譲る。
+  /** 狭いペイン（toolbarLayout の showSecondary が false）では副次的なボタンを畳み、検索欄に幅を譲る。
    *  畳むのは表示トグル（ツリーマップ・ペイン同期）だけで、
    *  一覧/グリッド切替と更新は常に残す。 */
   compact?: boolean;
@@ -57,12 +57,12 @@ export default function FileListViewControls({
           localStorage.setItem(`kf-view-mode-${tabId}`, next);
           return next;
         })}
-        className="flex items-center px-1 py-0.5 rounded opacity-50 hover:opacity-100 transition-opacity"
+        className="flex items-center shrink-0 px-0.5 py-0.5 rounded opacity-50 hover:opacity-100 transition-opacity"
         style={{ color: viewMode === "details" ? "var(--kf-text-muted)" : "var(--kf-accent)" }}
         // ボタンには「押したら何になるか」を出す（今の状態はアイコンで分かる）。
         title={t(VIEW_LABEL_KEY[NEXT_VIEW[viewMode]])}
       >
-        <Icon name={VIEW_ICON[viewMode]} size={16} />
+        <Icon name={VIEW_ICON[viewMode]} size={24} />
       </button>
       {/* グリッドサイズ切替（グリッドモード時のみ） */}
       {viewMode === "grid" && (
@@ -72,7 +72,7 @@ export default function FileListViewControls({
             setGridItemSize(next);
             localStorage.setItem(`kf-grid-size-${tabId}`, String(next));
           }}
-          className="flex items-center px-1 py-0.5 rounded opacity-50 hover:opacity-100 transition-opacity text-[10px] font-mono"
+          className="flex items-center shrink-0 px-0.5 py-0.5 rounded opacity-50 hover:opacity-100 transition-opacity text-[10px] font-mono"
           style={{ color: "var(--kf-text-muted)" }}
           title={t("fileList.gridSizeToggle")}
         >
@@ -83,31 +83,31 @@ export default function FileListViewControls({
       {!compact && (
       <button
         onClick={() => setShowTreemap((v) => !v)}
-        className="flex items-center px-1 py-0.5 rounded opacity-50 hover:opacity-100 transition-opacity"
+        className="flex items-center shrink-0 px-0.5 py-0.5 rounded opacity-50 hover:opacity-100 transition-opacity"
         style={{ color: showTreemap ? "var(--kf-accent)" : "var(--kf-text-muted)" }}
         title={t("fileList.diskTreemap")}
       >
-        <Icon name="donut_large" size={16} />
+        <Icon name="donut_large" size={24} />
       </button>
       )}
       {/* 更新ボタン */}
       <button
         onClick={onRefresh}
-        className="flex items-center px-1 py-0.5 rounded opacity-50 hover:opacity-100 transition-opacity"
+        className="flex items-center shrink-0 px-0.5 py-0.5 rounded opacity-50 hover:opacity-100 transition-opacity"
         style={{ color: "var(--kf-text-muted)" }}
         title={t("fileList.refresh")}
       >
-        <Icon name="refresh" size={16} />
+        <Icon name="refresh" size={24} />
       </button>
       {/* ペイン同期ナビトグル */}
       {!compact && (
       <button
         onClick={() => setSyncNavEnabled((v) => { localStorage.setItem("kf-sync-nav", v ? "0" : "1"); return !v; })}
-        className="flex items-center px-1 py-0.5 rounded transition-opacity"
+        className="flex items-center shrink-0 px-0.5 py-0.5 rounded transition-opacity"
         style={{ color: syncNavEnabled ? "var(--kf-accent)" : "var(--kf-text-muted)", opacity: syncNavEnabled ? 1 : 0.5 }}
         title={syncNavEnabled ? t("fileList.syncNavOn") : t("fileList.syncNavOff")}
       >
-        <Icon name="sync_alt" size={16} />
+        <Icon name="sync_alt" size={24} />
       </button>
       )}
     </>

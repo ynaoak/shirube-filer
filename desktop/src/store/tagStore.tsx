@@ -1,14 +1,14 @@
 import {
   createContext,
   useContext,
-  useEffect,
-  useState,
   useCallback,
   useMemo,
   type ReactNode,
 } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { remapPathMap, removePathsFromMap } from "../lib/pathMetadata";
+import { asPathMap, remapPathMap, removePathsFromMap } from "../lib/pathMetadata";
+import { useSharedStore } from "../hooks/useSharedStore";
+import { createSharedStore } from "../lib/sharedStore";
 
 /** Maps an absolute file path to its list of tags. */
 export type TagMap = Record<string, string[]>;
@@ -34,92 +34,67 @@ type TagContextValue = {
 
 const TagContext = createContext<TagContextValue | null>(null);
 
-let saveTimer: ReturnType<typeof setTimeout> | null = null;
-
-function persist(next: TagMap) {
-  if (saveTimer) clearTimeout(saveTimer);
-  saveTimer = setTimeout(() => {
-    invoke("save_tags", { tags: next }).catch(() => {});
-  }, 400);
-}
-
 /** Normalize a tag: trim and collapse internal whitespace. */
 function normalizeTag(raw: string): string {
   return raw.trim().replace(/\s+/g, " ");
 }
 
-export function TagProvider({ children }: { children: ReactNode }) {
-  const [tags, setTags] = useState<TagMap>({});
+const createStore = () =>
+  createSharedStore<TagMap>({
+    name: "tags",
+    initial: {},
+    load: async () => asPathMap<TagMap>(await invoke("load_tags"), "load_tags"),
+    save: (tags) => invoke("save_tags", { tags }),
+  });
 
-  // Load the tag map from the backend on mount.
-  useEffect(() => {
-    invoke<TagMap | null>("load_tags")
-      .then((loaded) => {
-        if (loaded) setTags(loaded);
-      })
-      .catch(() => {});
-  }, []);
+export function TagProvider({ children }: { children: ReactNode }) {
+  const { value: tags, store } = useSharedStore(createStore);
 
   const getTags = useCallback((path: string) => tags[path] ?? [], [tags]);
 
   const setFileTags = useCallback((path: string, list: string[]) => {
-    setTags((prev) => {
-      const cleaned = Array.from(
-        new Set(list.map(normalizeTag).filter((t) => t.length > 0))
-      );
+    const cleaned = Array.from(
+      new Set(list.map(normalizeTag).filter((t) => t.length > 0))
+    );
+    store.edit((prev) => {
       const next = { ...prev };
       if (cleaned.length === 0) {
         delete next[path];
       } else {
         next[path] = cleaned;
       }
-      persist(next);
       return next;
     });
-  }, []);
+  }, [store]);
 
   const addTag = useCallback((path: string, tag: string) => {
     const clean = normalizeTag(tag);
     if (!clean) return;
-    setTags((prev) => {
+    store.edit((prev) => {
       const current = prev[path] ?? [];
-      if (current.includes(clean)) return prev;
-      const next = { ...prev, [path]: [...current, clean] };
-      persist(next);
-      return next;
+      return current.includes(clean) ? prev : { ...prev, [path]: [...current, clean] };
     });
-  }, []);
+  }, [store]);
 
   const removeTag = useCallback((path: string, tag: string) => {
-    setTags((prev) => {
+    store.edit((prev) => {
       const current = prev[path];
       if (!current || !current.includes(tag)) return prev;
       const filtered = current.filter((t) => t !== tag);
       const next = { ...prev };
       if (filtered.length === 0) delete next[path];
       else next[path] = filtered;
-      persist(next);
       return next;
     });
-  }, []);
+  }, [store]);
 
   const movePath = useCallback((from: string, to: string) => {
-    setTags((prev) => {
-      const next = remapPathMap(prev, from, to);
-      if (next === prev) return prev;
-      persist(next);
-      return next;
-    });
-  }, []);
+    store.edit((prev) => remapPathMap(prev, from, to));
+  }, [store]);
 
   const removePaths = useCallback((paths: string[]) => {
-    setTags((prev) => {
-      const next = removePathsFromMap(prev, paths);
-      if (next === prev) return prev;
-      persist(next);
-      return next;
-    });
-  }, []);
+    store.edit((prev) => removePathsFromMap(prev, paths));
+  }, [store]);
 
   const allTags = useMemo(() => {
     const counts = new Map<string, number>();

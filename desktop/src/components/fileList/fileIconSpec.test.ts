@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { fileIconSpec, fileIconKind } from "./fileIconSpec";
+import { fileIconSpec, fileIconKind, fileKindOfPath, KIND_SAMPLE_ENTRIES, type FileIconKind } from "./fileIconSpec";
 import type { FileEntry } from "../../types/fs";
 
 const entry = (name: string, over: Partial<FileEntry> = {}): FileEntry => ({
@@ -87,5 +87,23 @@ describe("fileIconKind（立体アイコンの種別判定）", () => {
   it("未知の拡張子・拡張子なしは generic", () => {
     expect(fileIconKind(entry("a.unknownext"))).toBe("generic");
     expect(fileIconKind(entry("Makefile", { extension: null }))).toBe("generic");
+  });
+});
+
+describe("KIND_SAMPLE_ENTRIES", () => {
+  it("代表 entry は元の種類に戻る（link 以外）", () => {
+    for (const [kind, entry] of Object.entries(KIND_SAMPLE_ENTRIES)) {
+      if (kind === "link") continue;
+      expect(fileIconKind(entry)).toBe(kind as FileIconKind);
+    }
+  });
+});
+
+describe("fileKindOfPath", () => {
+  it("拡張子から種類を決める（先頭ドットは拡張子にしない）", () => {
+    expect(fileKindOfPath("/a.b/c/main.RS")).toBe("code");
+    expect(fileKindOfPath("C:\\docs\\report.docx")).toBe("word");
+    expect(fileKindOfPath("/repo.js/Makefile")).toBe("generic");
+    expect(fileKindOfPath("/repo/.txt")).toBe("generic");
   });
 });

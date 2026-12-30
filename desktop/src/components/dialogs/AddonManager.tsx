@@ -1,3 +1,4 @@
+import { confirmDialog } from "../../lib/confirmDialog";
 import { useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
@@ -45,7 +46,8 @@ export default function AddonManager({ onClose }: Props) {
   };
 
   const handleUninstall = async (id: string, name: string) => {
-    if (!window.confirm(t("addonManager.confirmUninstall", { name }) + "\n" + t("addonManager.confirmUninstallNote"))) return;
+    const message = `${t("addonManager.confirmUninstall", { name })}\n${t("addonManager.confirmUninstallNote")}`;
+    if (!(await confirmDialog({ message, danger: true }))) return;
     setUninstallingId(id);
     try {
       await invoke("uninstall_addon", { id });

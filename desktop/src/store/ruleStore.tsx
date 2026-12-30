@@ -1,12 +1,14 @@
 import {
   createContext,
   useContext,
-  useEffect,
-  useState,
   useCallback,
   type ReactNode,
 } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { remapPathField } from "../lib/pathMetadata";
+import { useFollowStoredPaths } from "../hooks/useFollowStoredPaths";
+import { useSharedStore } from "../hooks/useSharedStore";
+import { createSharedStore } from "../lib/sharedStore";
 
 /** 1 つのルール条件。空フィールドは「絞らない」を意味する。 */
 export type RuleConditions = {
@@ -46,15 +48,6 @@ type RuleContextValue = {
 
 const RuleContext = createContext<RuleContextValue | null>(null);
 
-let saveTimer: ReturnType<typeof setTimeout> | null = null;
-
-function persist(next: AutomationRule[]) {
-  if (saveTimer) clearTimeout(saveTimer);
-  saveTimer = setTimeout(() => {
-    invoke("save_rules", { rules: next }).catch(() => {});
-  }, 400);
-}
-
 /** destSubdir のサニタイズ: パスセパレータ・`..` を含む値を弾く。 */
 export function isValidDestSubdir(name: string): boolean {
   if (!name) return false;
@@ -86,55 +79,49 @@ export function newRule(watchPath = ""): AutomationRule {
   };
 }
 
-export function RuleProvider({ children }: { children: ReactNode }) {
-  const [rules, setRules] = useState<AutomationRule[]>([]);
-  const [loaded, setLoaded] = useState(false);
+/** 監視フォルダを移動/リネームに追従させる。 */
+export const remapRules = (rules: AutomationRule[], from: string, to: string) =>
+  remapPathField(rules, "watchPath", from, to);
 
-  useEffect(() => {
-    invoke<AutomationRule[]>("load_rules")
-      .then((r) => {
-        if (Array.isArray(r)) setRules(r);
-      })
-      .catch(() => {})
-      .finally(() => setLoaded(true));
-  }, []);
+const createStore = () =>
+  createSharedStore<AutomationRule[]>({
+    name: "rules",
+    initial: [],
+    load: async () => {
+      const rules = await invoke<AutomationRule[]>("load_rules");
+      if (!Array.isArray(rules)) throw new Error("load_rules: unexpected data");
+      return rules;
+    },
+    save: (rules) => invoke("save_rules", { rules }),
+  });
+
+export function RuleProvider({ children }: { children: ReactNode }) {
+  const { value: rules, loaded, store } = useSharedStore(createStore);
+  useFollowStoredPaths(remapRules, store.edit);
 
   const addRule = useCallback((rule: AutomationRule) => {
-    setRules((prev) => {
-      const next = [...prev, rule];
-      persist(next);
-      return next;
-    });
-  }, []);
+    store.edit((prev) => (prev.some((r) => r.id === rule.id) ? prev : [...prev, rule]));
+  }, [store]);
 
   const updateRule = useCallback((id: string, patch: Partial<AutomationRule>) => {
-    setRules((prev) => {
-      const next = prev.map((r) => (r.id === id ? { ...r, ...patch } : r));
-      persist(next);
-      return next;
-    });
-  }, []);
+    store.edit((prev) => prev.map((r) => (r.id === id ? { ...r, ...patch } : r)));
+  }, [store]);
 
   const removeRule = useCallback((id: string) => {
-    setRules((prev) => {
-      const next = prev.filter((r) => r.id !== id);
-      persist(next);
-      return next;
-    });
-  }, []);
+    store.edit((prev) => prev.filter((r) => r.id !== id));
+  }, [store]);
 
   const reorderRule = useCallback((id: string, direction: "up" | "down") => {
-    setRules((prev) => {
+    store.edit((prev) => {
       const idx = prev.findIndex((r) => r.id === id);
       if (idx === -1) return prev;
       const swapWith = direction === "up" ? idx - 1 : idx + 1;
       if (swapWith < 0 || swapWith >= prev.length) return prev;
       const next = [...prev];
       [next[idx], next[swapWith]] = [next[swapWith], next[idx]];
-      persist(next);
       return next;
     });
-  }, []);
+  }, [store]);
 
   return (
     <RuleContext.Provider

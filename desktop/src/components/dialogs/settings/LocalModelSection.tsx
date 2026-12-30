@@ -1,3 +1,4 @@
+import { confirmDialog } from "../../../lib/confirmDialog";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { invoke } from "@tauri-apps/api/core";
@@ -105,7 +106,7 @@ export default function LocalModelSection({ onGoToMcp }: Props) {
 
   const download = async (id: string) => {
     const m = models?.find((x) => x.id === id);
-    if (m && !m.ramOk && !window.confirm(t("settings.llmRamDownloadConfirm", { name: m.name, ram: m.minRamGb }))) return;
+    if (m && !m.ramOk && !(await confirmDialog({ message: t("settings.llmRamDownloadConfirm", { name: m.name, ram: m.minRamGb }) }))) return;
     setErrors((cur) => {
       const next = { ...cur };
       delete next[id];
@@ -128,7 +129,7 @@ export default function LocalModelSection({ onGoToMcp }: Props) {
   };
 
   const remove = async (m: ModelStatus) => {
-    if (!window.confirm(t("settings.llmDeleteConfirm", { name: m.name }))) return;
+    if (!(await confirmDialog({ message: t("settings.llmDeleteConfirm", { name: m.name }), danger: true }))) return;
     try {
       await invoke("llm_delete_model", { id: m.id });
     } catch (e) {

@@ -3,6 +3,7 @@ import Icon from "../common/Icon";
 import { useEmbeddedIcon } from "../../lib/embeddedIcons";
 import { fileIconSpec, fileIconKind } from "./fileIconSpec";
 import DimensionalIcon from "./DimensionalIcon";
+import { SystemIconImg } from "./KindIcon";
 import { useUiSettings } from "../../store/uiSettingsStore";
 
 // ファイル種別に応じたアイコン。フォルダはアクセント色、選択行ではアクセント文字色。
@@ -14,20 +15,7 @@ export default function FileIcon({ entry, isSelected: _isSelected, size }: { ent
   // Windows エクスプローラーと同じ絵柄を使い、"material" でも exe / lnk など
   // 自身がアイコンを持つファイルだけは実アイコンを表示する。
   const embedded = useEmbeddedIcon(entry, iconSet === "system");
-  if (embedded) {
-    const px = size ?? 16;
-    return (
-      <img
-        src={embedded}
-        alt=""
-        aria-hidden
-        draggable={false}
-        width={px}
-        height={px}
-        style={{ width: px, height: px, objectFit: "contain", flexShrink: 0, pointerEvents: "none" }}
-      />
-    );
-  }
+  if (embedded) return <SystemIconImg src={embedded} size={size} />;
   // 立体アイコン（グラデーションと陰影を持つ自作 SVG）。
   // 種別で見分ける役割は Material 版と同じなので、判定だけ共有する。
   if (iconSet === "dimensional") {

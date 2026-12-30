@@ -87,3 +87,35 @@ export function fileIconKind(entry: FileEntry): FileIconKind {
       return "generic";
   }
 }
+
+const sample = (extension: string | null, flags: Partial<FileEntry> = {}): FileEntry => ({
+  name: "", path: "", isDir: false, isSymlink: false, isHidden: false, size: 0, modified: null, created: null, permissions: null, extension, ...flags,
+});
+
+/**
+ * 種類ごとの代表 entry。ファイルを持たないアイコン（フィルタチップ等）で
+ * OS アイコンを引くために使う。code に ts を使わないのは、Windows では
+ * 動画（MPEG-2 TS）として扱われることがあるため。
+ */
+export const KIND_SAMPLE_ENTRIES: Record<FileIconKind, FileEntry> = {
+  folder: sample(null, { isDir: true }),
+  link: sample(null, { isSymlink: true }),
+  image: sample("png"),
+  video: sample("mp4"),
+  audio: sample("mp3"),
+  archive: sample("zip"),
+  pdf: sample("pdf"),
+  code: sample("js"),
+  word: sample("docx"),
+  excel: sample("xlsx"),
+  ppt: sample("pptx"),
+  text: sample("txt"),
+  generic: sample(null),
+};
+
+/** パスだけ分かるファイル（全文検索の結果など）の種類。 */
+export function fileKindOfPath(path: string): FileIconKind {
+  const base = path.slice(Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\")) + 1);
+  const dot = base.lastIndexOf(".");
+  return fileIconKind(sample(dot > 0 ? base.slice(dot + 1) : null));
+}

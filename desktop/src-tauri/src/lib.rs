@@ -44,6 +44,7 @@ mod thumbnail_commands;
 mod folder_preview_commands;
 mod task_commands;
 mod window_commands;
+mod taskbar_pin_repair;
 
 // ゴミ箱移動は Windows だけ IFileOperation を直接使う（trash クレートでは
 // 失敗理由が分からず、フォルダ削除が原因不明のエラーになるため）
@@ -252,6 +253,10 @@ pub fn run() {
                 let h = app.handle().clone();
                 std::thread::spawn(move || index_commands::restore_index(&h));
             }
+
+            // 更新でアイコンが消えたタスクバー / スタートのピン留めを直す。
+            #[cfg(windows)]
+            std::thread::spawn(taskbar_pin_repair::repair_pins);
 
             // サムネイルキャッシュ（Linux の既定は ~/.cache 配下）を asset プロトコルで表示できるようにする。
             thumbnail_commands::allow_cache_in_asset_scope(app.handle());

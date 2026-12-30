@@ -1,8 +1,12 @@
+import { confirmDialog } from "../../lib/confirmDialog";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { invoke } from "@tauri-apps/api/core";
 import Icon from "../common/Icon";
 import { APP_EVENTS } from "../../lib/appEvents";
+import { updateBookmarks, type Bookmark } from "../../lib/bookmarks";
+import { loadRecentPaths, saveRecentPaths, onStorageChange, PLACE_KEYS } from "../../lib/storedPlaces";
+import { remapTabPath } from "../../lib/tabPath";
 import { useColorLabels } from "../../store/colorLabelStore";
 import { COLOR_LABEL_COLORS, COLOR_LABEL_NAMES } from "../../hooks/useFileFilter";
 
@@ -10,18 +14,11 @@ const MIN_WIDTH = 140;
 const MAX_WIDTH = 480;
 const DEFAULT_WIDTH = 208; // w-52
 
-const RECENT_KEY = "kf-recent-paths";
 const SAVED_QUERIES_KEY = "kf-saved-queries";
 const MAX_RECENT = 20;
 const MAX_SHOW_RECENT = 10;
 
 type SavedQuery = { name: string; query: string };
-
-type Bookmark = {
-  name: string;
-  path: string;
-  group?: string;
-};
 
 
 type Props = {
@@ -64,10 +61,7 @@ export default function BookmarkPanel({ currentPath, onNavigate, controlled = fa
 
   const [bookmarks, setBookmarks] = useState<Bookmark[]>([]);
   const [error, setError] = useState<string | null>(null);
-  const [recentPaths, setRecentPaths] = useState<string[]>(() => {
-    try { return JSON.parse(localStorage.getItem(RECENT_KEY) ?? "[]"); }
-    catch { return []; }
-  });
+  const [recentPaths, setRecentPaths] = useState<string[]>(loadRecentPaths);
   const [recentCollapsed, setRecentCollapsed] = useState(false);
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(new Set());
   const [extraGroups, setExtraGroups] = useState<string[]>([]);
@@ -78,7 +72,6 @@ export default function BookmarkPanel({ currentPath, onNavigate, controlled = fa
   const [dragOverItem, setDragOverItem] = useState<{ group: string; index: number } | null>(null);
   const [addingGroup, setAddingGroup] = useState(false);
   const [newGroupName, setNewGroupName] = useState("");
-  const savingRef = useRef(false);
 
   // ── ラベル付きファイル/フォルダ ─────────────────────────────────────
   const { colorLabels, setColorLabel } = useColorLabels();
@@ -181,37 +174,62 @@ export default function BookmarkPanel({ currentPath, onNavigate, controlled = fa
     return () => window.removeEventListener(APP_EVENTS.BOOKMARKS_CHANGED, reload);
   }, []);
 
+  // 画面の一覧は移動への追従で古くなりうるので、保存値を基準に変更する
+  const updateRecent = useCallback((update: (list: string[]) => string[]) => {
+    const next = update(loadRecentPaths());
+    saveRecentPaths(next);
+    setRecentPaths(next);
+  }, []);
+
+  // 移動/リネームの通知が来る時点で、保存値は書き換わっている
+  useEffect(() => {
+    const reload = () => setRecentPaths(loadRecentPaths());
+    window.addEventListener(APP_EVENTS.PATH_MOVED, reload);
+    const stopStorage = onStorageChange((key) => key === PLACE_KEYS.recent, reload);
+    return () => {
+      window.removeEventListener(APP_EVENTS.PATH_MOVED, reload);
+      stopStorage();
+    };
+  }, []);
+
+  // 他のウィンドウでの移動に追従して開き直した場所は、訪問として記録しない
+  // （移動した側の書き換えが届く前だと、古いパスを書き戻してしまう）
+  const currentPathRef = useRef(currentPath);
+  currentPathRef.current = currentPath;
+  const followedRef = useRef<string | null>(null);
+  useEffect(() => {
+    const onMoved = (e: Event) => {
+      const { from, to, remote } = (e as CustomEvent).detail as { from: string; to: string; remote?: boolean };
+      const current = currentPathRef.current;
+      if (!remote || !current) return;
+      const next = remapTabPath(current, from, to);
+      if (next !== current) followedRef.current = next;
+    };
+    window.addEventListener(APP_EVENTS.PATH_MOVED, onMoved);
+    return () => window.removeEventListener(APP_EVENTS.PATH_MOVED, onMoved);
+  }, []);
+
   // Track recently visited directories
   useEffect(() => {
-    if (!currentPath) return;
-    setRecentPaths((prev) => {
-      const next = [currentPath, ...prev.filter((p) => p !== currentPath)].slice(0, MAX_RECENT);
-      localStorage.setItem(RECENT_KEY, JSON.stringify(next));
-      return next;
-    });
-  }, [currentPath]);
+    const followed = followedRef.current === currentPath;
+    followedRef.current = null;
+    if (!currentPath || followed) return;
+    updateRecent((list) => [currentPath, ...list.filter((p) => p !== currentPath)].slice(0, MAX_RECENT));
+  }, [currentPath, updateRecent]);
 
-  const save = async (list: Bookmark[]) => {
-    if (savingRef.current) return;
-    savingRef.current = true;
-    try {
-      await invoke("save_bookmarks", { bookmarks: list });
-      setBookmarks(list);
-    } catch (e) {
-      setError(String(e));
-    } finally {
-      savingRef.current = false;
-    }
-  };
+  // 画面の一覧は移動への追従などで古くなりうるので、保存済みの最新の一覧に変更を適用する
+  const save = (update: (list: Bookmark[]) => Bookmark[]) =>
+    updateBookmarks(update).catch((e) => setError(String(e)));
 
   const addCurrent = () => {
     if (!currentPath) return;
     const name = currentPath.split(/[\\/]/).pop() || currentPath;
-    if (bookmarks.some((b) => b.path === currentPath)) return;
-    save([...bookmarks, { name, path: currentPath }]);
+    save((list) =>
+      list.some((b) => b.path === currentPath) ? list : [...list, { name, path: currentPath }]
+    );
   };
 
-  const remove = (path: string) => save(bookmarks.filter((b) => b.path !== path));
+  const remove = (path: string) => save((list) => list.filter((b) => b.path !== path));
 
   const bookmarkGroups = Array.from(new Set(bookmarks.map((b) => b.group ?? DEFAULT_GROUP)));
   const groups = [...bookmarkGroups, ...extraGroups.filter((g) => !bookmarkGroups.includes(g))];
@@ -249,7 +267,7 @@ export default function BookmarkPanel({ currentPath, onNavigate, controlled = fa
       setRenamingGroup(null);
       return;
     }
-    save(bookmarks.map((b) => {
+    save((list) => list.map((b) => {
       const bg = b.group ?? DEFAULT_GROUP;
       return bg === renamingGroup ? { ...b, group: newName === DEFAULT_GROUP ? undefined : newName } : b;
     }));
@@ -257,9 +275,9 @@ export default function BookmarkPanel({ currentPath, onNavigate, controlled = fa
     setRenamingGroup(null);
   };
 
-  const deleteGroup = (g: string) => {
-    if (!confirm(t("bookmark.confirmDeleteGroup", { group: g }))) return;
-    save(bookmarks.filter((b) => (b.group ?? DEFAULT_GROUP) !== g));
+  const deleteGroup = async (g: string) => {
+    if (!(await confirmDialog({ message: t("bookmark.confirmDeleteGroup", { group: g }), danger: true }))) return;
+    save((list) => list.filter((b) => (b.group ?? DEFAULT_GROUP) !== g));
     setExtraGroups((prev) => prev.filter((eg) => eg !== g));
   };
 
@@ -286,17 +304,19 @@ export default function BookmarkPanel({ currentPath, onNavigate, controlled = fa
 
     if (isSameGroup && targetIndex !== undefined) {
       // Reorder within same group
-      const groupItems = bookmarks.filter((b) => (b.group ?? DEFAULT_GROUP) === targetGroup);
-      const otherItems = bookmarks.filter((b) => (b.group ?? DEFAULT_GROUP) !== targetGroup);
-      const srcIndex = groupItems.findIndex((b) => b.path === dragItem.path);
-      if (srcIndex === -1 || srcIndex === targetIndex) { setDragItem(null); return; }
-      const reordered = [...groupItems];
-      const [moved] = reordered.splice(srcIndex, 1);
-      reordered.splice(targetIndex, 0, moved);
-      save([...otherItems, ...reordered]);
+      save((list) => {
+        const groupItems = list.filter((b) => (b.group ?? DEFAULT_GROUP) === targetGroup);
+        const otherItems = list.filter((b) => (b.group ?? DEFAULT_GROUP) !== targetGroup);
+        const srcIndex = groupItems.findIndex((b) => b.path === dragItem.path);
+        if (srcIndex === -1 || srcIndex === targetIndex) return list;
+        const reordered = [...groupItems];
+        const [moved] = reordered.splice(srcIndex, 1);
+        reordered.splice(targetIndex, 0, moved);
+        return [...otherItems, ...reordered];
+      });
     } else {
       // Move to another group
-      save(bookmarks.map((b) =>
+      save((list) => list.map((b) =>
         b.path === dragItem.path ? { ...b, group: targetGroup === DEFAULT_GROUP ? undefined : targetGroup } : b
       ));
     }
@@ -405,8 +425,7 @@ export default function BookmarkPanel({ currentPath, onNavigate, controlled = fa
               <button
                 onClick={(e) => {
                   e.stopPropagation();
-                  localStorage.setItem(RECENT_KEY, "[]");
-                  setRecentPaths([]);
+                  updateRecent(() => []);
                 }}
                 className="opacity-0 hover:opacity-100 flex items-center"
                 style={{ color: "var(--kf-text-muted)" }}
@@ -432,11 +451,7 @@ export default function BookmarkPanel({ currentPath, onNavigate, controlled = fa
                   style={{ color: "var(--kf-text-muted)" }}
                   onClick={(e) => {
                     e.stopPropagation();
-                    setRecentPaths((prev) => {
-                      const next = prev.filter((x) => x !== p);
-                      localStorage.setItem(RECENT_KEY, JSON.stringify(next));
-                      return next;
-                    });
+                    updateRecent((list) => list.filter((x) => x !== p));
                   }}
                   title={t("bookmark.removeFromHistory")}
                 >

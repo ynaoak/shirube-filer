@@ -1,6 +1,8 @@
 import { useTranslation } from "react-i18next";
 import { FilterPreset } from "../../types/fileListTypes";
 import Icon from "../common/Icon";
+import KindIcon from "./KindIcon";
+import type { FileIconKind } from "./fileIconSpec";
 import { COLOR_LABEL_COLORS, COLOR_LABEL_NAMES } from "../../hooks/useFileFilter";
 
 type Props = {
@@ -13,27 +15,36 @@ type Props = {
   availableLabels: string[];
   /** 狭いペインではラベルを畳んでアイコンだけにする（文字が途中で切れるのを防ぐ）。 */
   iconOnly?: boolean;
+  /** 検索行に埋め込むとき true（行としての枠・背景・余白を持たない）。 */
+  inline?: boolean;
   showAdvFilter: boolean;
   onToggleAdvFilter: () => void;
   advFilterDirty: boolean;
 };
 
+// 選択中チップのアクセント地では、立体・OS アイコンの色（青いコード等）が沈むので
+// 白い下地を敷く。内蔵フラット（文字アイコン）には当たらない。
+const ACTIVE_KIND_ICON = "[&>:is(svg,img)]:rounded [&>:is(svg,img)]:bg-white [&>:is(svg,img)]:p-px";
+
 // 種別フィルタのプリセット（全て/フォルダ/画像/コード/テキスト/圧縮/Office）と
 // 詳細フィルタ（サイズ・日付）パネルの開閉トグル。
 export default function FileListFilterPresets({
   filterPreset, onSelectPreset, labelFilter, onSelectLabel, availableLabels,
-  iconOnly = false, showAdvFilter, onToggleAdvFilter, advFilterDirty,
+  iconOnly = false, inline = false, showAdvFilter, onToggleAdvFilter, advFilterDirty,
 }: Props) {
   const { t } = useTranslation();
   return (
     // チップ列だけを横スクロール領域にし、詳細フィルタボタンは右端に常時表示する
     // （以前はボタンまでスクロール領域内にあり、狭いペインで到達不能だった）
     <div
-      className="flex flex-nowrap items-center gap-0.5 px-2 py-1 border-b shrink-0 min-w-0"
-      style={{ backgroundColor: "var(--kf-bg-secondary)", borderColor: "var(--kf-border)" }}
+      className={`flex flex-nowrap items-center gap-0.5 min-w-0 ${inline ? "" : "px-2 py-1 border-b shrink-0"}`}
+      style={inline
+        ? { flex: "0 1 auto" }
+        : { backgroundColor: "var(--kf-bg-secondary)", borderColor: "var(--kf-border)" }}
     >
     <div
       className="flex flex-nowrap items-center gap-0.5 flex-1 min-w-0 overflow-x-auto"
+      data-chip-scroll="true"
       style={{ scrollbarWidth: "none" }}
       // 縦ホイールで横スクロールできるように（チップ行に横スクロールバーは出さない）
       onWheel={(e) => {
@@ -46,6 +57,9 @@ export default function FileListFilterPresets({
       {(["all", "folders", "images", "code", "text", "archives", "microsoft"] as FilterPreset[]).map((p) => {
         const labels: Record<FilterPreset, string> = { all: t("fileList.filterAll"), folders: t("fileList.filterFolder"), images: t("fileList.filterImage"), code: t("fileList.filterCode"), text: t("fileList.filterText"), archives: t("fileList.filterZip"), microsoft: t("fileList.filterMicrosoft") };
         const icons: Record<FilterPreset, string> = { all: "filter_list_off", folders: "folder", images: "image", code: "code", text: "description", archives: "folder_zip", microsoft: "grid_view" };
+        // 「すべて」は種類ではなく操作なので、どのアイコンセットでも Material のまま
+        const kinds: Partial<Record<FilterPreset, FileIconKind>> = { folders: "folder", images: "image", code: "code", text: "text", archives: "archive", microsoft: "word" };
+        const kind = kinds[p];
         const active = filterPreset === p;
         return (
           <button
@@ -53,7 +67,7 @@ export default function FileListFilterPresets({
             onClick={() => onSelectPreset(p)}
             title={labels[p]}
             aria-label={labels[p]}
-            className={`flex items-center gap-1 py-[3px] rounded-full text-[11px] shrink-0 transition-colors ${iconOnly ? "px-1.5" : "px-2"}`}
+            className={`flex items-center gap-1 py-[3px] rounded-full text-xs shrink-0 transition-colors ${iconOnly ? "px-1" : "px-1.5"} ${active ? ACTIVE_KIND_ICON : ""}`}
             style={{
               backgroundColor: active ? "var(--kf-accent)" : "transparent",
               color: active ? "var(--kf-accent-fg, #fff)" : "var(--kf-text-muted)",
@@ -72,7 +86,7 @@ export default function FileListFilterPresets({
               el.style.color = "var(--kf-text-muted)";
             }}
           >
-            <Icon name={icons[p]} size={11} />
+            {kind ? <KindIcon kind={kind} name={icons[p]} size={17} /> : <Icon name={icons[p]} size={17} />}
             {!iconOnly && labels[p]}
           </button>
         );
@@ -99,8 +113,8 @@ export default function FileListFilterPresets({
                 data-label-color={color}
                 className="flex items-center justify-center rounded-full shrink-0 transition-colors"
                 style={{
-                  width: 20,
-                  height: 20,
+                  width: 24,
+                  height: 24,
                   // 選択中はアクセント色のリングで囲む（drop ターゲットと同じ発想で、
                   // 「色そのもの」と「選択されているか」を別の手段で表す）。
                   border: active ? "2px solid var(--kf-accent)" : "1px solid var(--kf-border-soft)",
@@ -109,8 +123,8 @@ export default function FileListFilterPresets({
               >
                 <span
                   style={{
-                    width: 10,
-                    height: 10,
+                    width: 15,
+                    height: 15,
                     borderRadius: "50%",
                     backgroundColor: color,
                     display: "block",
@@ -124,7 +138,7 @@ export default function FileListFilterPresets({
       </div>
       <button
         onClick={onToggleAdvFilter}
-        className="flex items-center gap-1 px-2 py-[3px] rounded-full text-[11px] shrink-0 transition-colors"
+        className="flex items-center gap-1 px-1 py-[3px] rounded-full text-xs shrink-0 transition-colors"
         title={t("fileList.filterSizeDateButton")}
         style={{
           backgroundColor: showAdvFilter || advFilterDirty ? "var(--kf-accent)" : "transparent",
@@ -144,7 +158,7 @@ export default function FileListFilterPresets({
           el.style.color = "var(--kf-text-muted)";
         }}
       >
-        <Icon name="tune" size={11} />
+        <Icon name="tune" size={17} />
       </button>
     </div>
   );

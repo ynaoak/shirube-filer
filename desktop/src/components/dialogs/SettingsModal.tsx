@@ -1,3 +1,4 @@
+import { confirmDialog } from "../../lib/confirmDialog";
 import { useState, useEffect, useContext } from "react";
 import i18n from "../../i18n";
 import { HL_TOKEN_KEYS } from "../../lib/highlightTheme";
@@ -29,6 +30,7 @@ import { pruneArgs, type PruneResult } from "../../hooks/useThumbnailCachePruner
 import { getVersion } from "@tauri-apps/api/app";
 import AiSettingsTab from "./settings/AiSettingsTab";
 import { backendErrorMessage } from "../../lib/organizeLocal";
+import { loadHomePath, saveHomePath } from "../../lib/storedPlaces";
 
 const FEEDBACK_URL = "https://github.com/ynaoak/shirube-filer/issues/new";
 
@@ -392,7 +394,8 @@ export default function SettingsModal({ onClose, standalone = false, initialTab 
     if (!historyCutoff) return;
     const cutoff = new Date(historyCutoff);
     if (Number.isNaN(cutoff.getTime())) return;
-    if (!window.confirm(t("settings.syncHistoryDiscardConfirm", { date: cutoff.toLocaleString() }))) return;
+    const message = t("settings.syncHistoryDiscardConfirm", { date: cutoff.toLocaleString() });
+    if (!(await confirmDialog({ message, danger: true }))) return;
     try {
       const removed = await invoke<number>("clear_sync_history", {
         beforeTs: Math.floor(cutoff.getTime() / 1000),
@@ -431,7 +434,7 @@ export default function SettingsModal({ onClose, standalone = false, initialTab 
   // すべてのデータを削除（初期化）。設定ディレクトリ・localStorage・OS 資格情報
   // ストアのシークレットを一括で消す。アンインストール前のクリーンアップ用。
   const handleClearAllData = async () => {
-    if (!window.confirm(t("settings.dataClearConfirm"))) return;
+    if (!(await confirmDialog({ message: t("settings.dataClearConfirm"), danger: true }))) return;
     setClearing(true);
     setClearStatus(null);
     try {
@@ -701,7 +704,8 @@ export default function SettingsModal({ onClose, standalone = false, initialTab 
   };
 
   const handleAddonUninstall = async (id: string, name: string) => {
-    if (!window.confirm(`${t("addonManager.confirmUninstall", { name })}\n${t("addonManager.confirmUninstallNote")}`)) return;
+    const message = `${t("addonManager.confirmUninstall", { name })}\n${t("addonManager.confirmUninstallNote")}`;
+    if (!(await confirmDialog({ message, danger: true }))) return;
     setAddonUninstallingId(id);
     try {
       await invoke("uninstall_addon", { id });
@@ -767,7 +771,7 @@ export default function SettingsModal({ onClose, standalone = false, initialTab 
           userPresets: loadUserPresets(),
         },
         uiSettings,
-        homePath: localStorage.getItem("kf-home-path") ?? "",
+        homePath: loadHomePath(),
       };
       const content = JSON.stringify(data, null, 2);
       const timestamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
@@ -801,7 +805,7 @@ export default function SettingsModal({ onClose, standalone = false, initialTab 
         }
       }
       if (data.uiSettings) setUiSettings(data.uiSettings);
-      if (data.homePath) localStorage.setItem("kf-home-path", data.homePath);
+      if (data.homePath) saveHomePath(data.homePath);
       showSettingsStatus(t("settings.importSuccess"));
     } catch (e) {
       showSettingsStatus(t("settings.exportError", { error: e }));

@@ -84,3 +84,80 @@ export function removePathsFromMap<T>(
   }
   return removed ? result : map;
 }
+
+/** `isPathOrDescendant` と同じだが、"/" や "C:\\" のように区切りで終わる root も扱える。 */
+function isInside(path: string, root: string): boolean {
+  return path === root || isPathOrDescendant(path, root.replace(/[\\/]+$/, ""));
+}
+
+/**
+ * リネーム後の項目の name と extension を、新しい path に合わせる。
+ * 拡張子はバックエンド（Rust の `Path::extension`）と同じ規則にする:
+ * 先頭のドットは拡張子の区切りにしない・大文字小文字は保つ・フォルダにも付ける。
+ */
+export function renamedEntry<T extends { path: string; name: string; extension: string | null }>(entry: T): T {
+  const name = entry.path.split(/[\\/]/).pop() ?? entry.path;
+  const dot = name.lastIndexOf(".");
+  return { ...entry, name, extension: dot > 0 ? name.slice(dot + 1) : null };
+}
+
+/**
+ * 検索結果を移動/リネームに追従させる。変化が無ければ同一参照を返す。
+ *
+ * 検索ルートの外へ出た項目は外す。移動先に元からあった項目（上書きされた側）も外すが、
+ * 内容検索は 1 ファイルに複数の一致があるので、移動してきた項目同士はまとめない。
+ *
+ * @param patch 移動・リネームされた本人（配下は含まない）の表示情報を直す
+ */
+export function remapSearchResults<T extends { path: string }>(
+  items: T[],
+  from: string,
+  to: string,
+  root: string,
+  patch?: (moved: T) => T
+): T[] {
+  if (from === to) return items;
+  const next = items.map((item) => {
+    const path = remapPath(item.path, from, to);
+    if (path === item.path) return item;
+    const moved = { ...item, path };
+    return item.path === from && patch ? patch(moved) : moved;
+  });
+  const movedPaths = new Set(next.filter((item, i) => item !== items[i]).map((item) => item.path));
+  if (movedPaths.size === 0) return items;
+  return next.filter((item, i) =>
+    item === items[i] ? !movedPaths.has(item.path) : isInside(item.path, root)
+  );
+}
+
+/** 削除されたパス（と配下）を検索結果から外す。変化が無ければ同一参照を返す。 */
+export function removeSearchResults<T extends { path: string }>(items: T[], paths: string[]): T[] {
+  const next = items.filter((item) => !paths.some((base) => isPathOrDescendant(item.path, base)));
+  return next.length === items.length ? items : next;
+}
+
+/**
+ * 一覧の各項目が持つパス（`key`）を移動/リネームに追従させる。空のままの項目は触らない。
+ * 変化が無ければ同一参照を返す。
+ */
+export function remapPathField<K extends string, T extends Record<K, string>>(
+  items: T[],
+  key: K,
+  from: string,
+  to: string
+): T[] {
+  let changed = false;
+  const next = items.map((item) => {
+    const path = item[key] && remapPath(item[key], from, to);
+    if (path === item[key]) return item;
+    changed = true;
+    return { ...item, [key]: path };
+  });
+  return changed ? next : items;
+}
+
+/** 読み込んだ内容が「パス → 値」の形でなければ例外にする（その内容は上書きしない）。 */
+export function asPathMap<T extends object>(value: unknown, source: string): T {
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error(`${source}: unexpected data`);
+  return value as T;
+}

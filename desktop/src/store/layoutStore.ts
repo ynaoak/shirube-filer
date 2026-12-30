@@ -1,5 +1,6 @@
 import { createContext, useContext } from "react";
 import { Workspace, WorkspaceGroup, Layout, LayoutNode, PaneNode, Tab } from "../types/layout";
+import { remapTabPath, tabTitle } from "../lib/tabPath";
 
 export const GROUP_COLORS = [
   "#6366F1", // indigo
@@ -40,7 +41,9 @@ export type LayoutAction =
   | { type: "REORDER_GROUP"; groupId: string; targetGroupId: string }
   | { type: "SET_GROUP_COLOR"; groupId: string; color: string }
   | { type: "SET_LAYOUT"; layout: Layout }
-  | { type: "SET_GROUP_ROOT"; root: LayoutNode };
+  | { type: "SET_GROUP_ROOT"; root: LayoutNode }
+  // ── All groups ────────────────────────────────────────────────────────────
+  | { type: "REMAP_PATHS"; from: string; to: string };
 
 export const genId = () => `node-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
 
@@ -359,6 +362,32 @@ function applyPaneAction(root: LayoutNode, action: LayoutAction): LayoutNode | n
   }
 }
 
+// ── 移動/リネームへの追従 ──────────────────────────────────────────────────
+
+function remapTab(tab: Tab, from: string, to: string): Tab {
+  if (tab.paneType === "terminal") {
+    // cwd は実体を作るときの初期値なので、書き換えても動作中のシェルには影響しない
+    const cwd = remapTabPath(tab.cwd, from, to);
+    return cwd === tab.cwd ? tab : { ...tab, cwd };
+  }
+  if (tab.paneType !== "file") return tab;
+  const path = remapTabPath(tab.path, from, to);
+  const history = (tab.history ?? []).map((p) => remapTabPath(p, from, to));
+  if (path === tab.path && history.every((p, i) => p === tab.history[i])) return tab;
+  // 題名がパスから作ったもののままなら付いていく（自分で変えた題名は残す）
+  const title = path !== tab.path && tab.title === tabTitle(tab.path) ? tabTitle(path) : tab.title;
+  return { ...tab, path, history, title };
+}
+
+function remapNode(node: LayoutNode, from: string, to: string): LayoutNode {
+  if (node.type === "pane") {
+    const tabs = node.tabs.map((t) => remapTab(t, from, to));
+    return tabs.every((t, i) => t === node.tabs[i]) ? node : { ...node, tabs };
+  }
+  const children = node.children.map((c) => remapNode(c, from, to));
+  return children.every((c, i) => c === node.children[i]) ? node : { ...node, children };
+}
+
 // ── Top-level workspace reducer ───────────────────────────────────────────
 
 export function layoutReducer(workspace: Workspace, action: LayoutAction): Workspace {
@@ -421,6 +450,14 @@ export function layoutReducer(workspace: Workspace, action: LayoutAction): Works
           g.id === workspace.activeGroupId ? { ...g, root: action.root } : g
         ),
       };
+
+    case "REMAP_PATHS": {
+      const groups = workspace.groups.map((g) => {
+        const root = remapNode(g.root, action.from, action.to);
+        return root === g.root ? g : { ...g, root };
+      });
+      return groups.every((g, i) => g === workspace.groups[i]) ? workspace : { ...workspace, groups };
+    }
 
     // ── Pane / Tab actions (apply to active group's root) ───────────────────
     default: {

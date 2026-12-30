@@ -1,3 +1,4 @@
+import { confirmDialog } from "../../lib/confirmDialog";
 import { useState, useCallback } from "react";
 import { useTranslation } from "react-i18next";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
@@ -79,7 +80,7 @@ export default function RuleManagerPanel({ onClose }: Props = {}) {
         showToast(t("rules.noAction"));
         return;
       }
-      if (!window.confirm(t("rules.confirmRun", { name: rule.name }))) return;
+      if (!(await confirmDialog({ message: t("rules.confirmRun", { name: rule.name }) }))) return;
       setRow(rule.id, { running: true });
       try {
         const res = await executeRule(rule, { addTag, setColorLabel, followPathChange });
@@ -149,8 +150,9 @@ export default function RuleManagerPanel({ onClose }: Props = {}) {
               isLast={idx === rules.length - 1}
               onChange={(patch) => updateRule(rule.id, patch)}
               onToggleExpand={() => setRow(rule.id, { expanded: !state.expanded })}
-              onRemove={() => {
-                if (window.confirm(t("rules.confirmDelete", { name: rule.name }))) removeRule(rule.id);
+              onRemove={async () => {
+                const message = t("rules.confirmDelete", { name: rule.name });
+                if (await confirmDialog({ message, danger: true })) removeRule(rule.id);
               }}
               onMoveUp={() => reorderRule(rule.id, "up")}
               onMoveDown={() => reorderRule(rule.id, "down")}

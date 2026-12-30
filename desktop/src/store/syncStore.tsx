@@ -2,14 +2,16 @@ import {
   createContext,
   useContext,
   useEffect,
-  useState,
   useCallback,
-  useRef,
   type ReactNode,
 } from "react";
-import { invoke } from "@tauri-apps/api/core";
 import { setCredsUpdater } from "../lib/cloudSyncEngine";
 import { showToast } from "../lib/toast";
+import { remapPathField } from "../lib/pathMetadata";
+import { useFollowStoredPaths } from "../hooks/useFollowStoredPaths";
+import { useSharedStore } from "../hooks/useSharedStore";
+import { createSharedStore } from "../lib/sharedStore";
+import { loadSyncJobs, saveSyncJobs, patchJobEdit, removeJobEdit } from "../lib/syncJobStorage";
 import i18n from "../i18n";
 
 export type SyncProvider =
@@ -138,109 +140,15 @@ type SyncContextValue = {
 
 const SyncContext = createContext<SyncContextValue | null>(null);
 
-// ── シークレットのキーチェーン連携 ───────────────────────────────────
-// 各プロバイダの「秘匿フィールド」を OS キーチェーンに保管し、YAML には
-// 空文字で書き出す（cloud-sync.yaml に平文を残さない）。
-// account キーは `<jobId>:<provider>.<field>`。
+/** ローカルフォルダを移動/リネームに追従させる（lastSyncedPaths は相対パスなので変えない）。 */
+export const remapSyncJobs = (jobs: CloudSyncJob[], from: string, to: string) =>
+  remapPathField(jobs, "localPath", from, to);
 
-type SecretField = { provider: SyncProvider; key: string };
-const SECRET_FIELDS: SecretField[] = [
-  { provider: "s3", key: "secretKey" },
-  { provider: "azblob", key: "sasToken" },
-  { provider: "sftp", key: "password" },
-  { provider: "webdav", key: "password" },
-  { provider: "box", key: "refreshToken" },
-  { provider: "dropbox", key: "refreshToken" },
-  { provider: "gcs", key: "refreshToken" },
-  { provider: "gdrive", key: "refreshToken" },
-  { provider: "onedrive", key: "refreshToken" },
-];
-
-function secretAccount(jobId: string, provider: SyncProvider, field: string): string {
-  return `${jobId}:${provider}.${field}`;
-}
-
-/** ジョブから秘匿フィールドの現在値を取り出す（無ければ ""）。 */
-function readSecretField(job: CloudSyncJob, f: SecretField): string {
-  if (f.provider !== job.provider) return "";
-  const creds = (job as unknown as Record<string, Record<string, string> | undefined>)[f.provider];
-  return creds?.[f.key] ?? "";
-}
-
-/** ジョブの秘匿フィールドを空文字に置換したコピーを返す（YAML 保存用）。 */
-function stripSecrets(job: CloudSyncJob): CloudSyncJob {
-  const copy: CloudSyncJob = JSON.parse(JSON.stringify(job));
-  for (const f of SECRET_FIELDS) {
-    if (f.provider !== copy.provider) continue;
-    const creds = (copy as unknown as Record<string, Record<string, string> | undefined>)[f.provider];
-    if (creds && f.key in creds) creds[f.key] = "";
-  }
-  return copy;
-}
-
-/** 全ジョブの秘匿フィールドをキーチェーンへ書き込む（空なら削除）。 */
-async function persistSecrets(jobs: CloudSyncJob[]): Promise<void> {
-  await Promise.all(
-    jobs.flatMap((job) =>
-      SECRET_FIELDS.filter((f) => f.provider === job.provider).map(async (f) => {
-        const account = secretAccount(job.id, f.provider, f.key);
-        const value = readSecretField(job, f);
-        try {
-          if (value) await invoke("secret_set", { account, secret: value });
-          else await invoke("secret_delete", { account });
-        } catch {
-          /* キーチェーン不可な環境（CI 等）では無視 */
-        }
-      }),
-    ),
-  );
-}
-
-/** ロード済みジョブの秘匿フィールドをキーチェーンから補完する。 */
-async function fillSecrets(jobs: CloudSyncJob[]): Promise<CloudSyncJob[]> {
-  return Promise.all(
-    jobs.map(async (job) => {
-      const filled: CloudSyncJob = JSON.parse(JSON.stringify(job));
-      for (const f of SECRET_FIELDS) {
-        if (f.provider !== filled.provider) continue;
-        const account = secretAccount(filled.id, f.provider, f.key);
-        try {
-          const v = await invoke<string | null>("secret_get", { account });
-          if (v) {
-            const creds = (filled as unknown as Record<string, Record<string, string> | undefined>)[f.provider];
-            if (creds) creds[f.key] = v;
-          }
-        } catch {
-          /* ignore */
-        }
-      }
-      return filled;
-    }),
-  );
-}
-
-/** 削除されたジョブの全シークレットをキーチェーンから消す。 */
-async function deleteSecrets(job: CloudSyncJob): Promise<void> {
-  await Promise.all(
-    SECRET_FIELDS.filter((f) => f.provider === job.provider).map((f) =>
-      invoke("secret_delete", { account: secretAccount(job.id, f.provider, f.key) }).catch(() => {}),
-    ),
-  );
-}
-
-let saveTimer: ReturnType<typeof setTimeout> | null = null;
-function persist(next: CloudSyncJob[]) {
-  if (saveTimer) clearTimeout(saveTimer);
-  saveTimer = setTimeout(() => {
-    // シークレットはキーチェーンへ、YAML には秘匿フィールドを空にして保存。
-    persistSecrets(next).catch(() => {});
-    // 保存失敗を握りつぶすと「接続を追加したのに再起動で消える」事故に
-    // 気付けないため、必ずトーストで可視化する。
-    invoke("save_sync_jobs", { jobs: next.map(stripSecrets) }).catch((e) => {
-      console.error("[save_sync_jobs]", e);
-      showToast(i18n.t("cloudSync.saveFailed", { error: String(e) }));
-    });
-  }, 400);
+function rotatesToken(shown: CloudSyncJob, patch: Partial<CloudSyncJob>): boolean {
+  type Creds = { refreshToken?: string } | undefined;
+  const next = (patch as Record<string, unknown>)[shown.provider] as Creds;
+  const current = (shown as unknown as Record<string, unknown>)[shown.provider] as Creds;
+  return !!next && next.refreshToken !== current?.refreshToken;
 }
 
 export function newSyncJob(provider: SyncProvider = "s3"): CloudSyncJob {
@@ -287,55 +195,44 @@ export function newSyncJob(provider: SyncProvider = "s3"): CloudSyncJob {
   };
 }
 
+const createStore = () =>
+  createSharedStore<CloudSyncJob[]>({
+    name: "sync-jobs",
+    initial: [],
+    load: loadSyncJobs,
+    save: (next, prev) =>
+      // 保存失敗を握りつぶすと「接続を追加したのに再起動で消える」事故に
+      // 気付けないため、必ずトーストで可視化する。
+      saveSyncJobs(next, prev).catch((e) => {
+        showToast(i18n.t("cloudSync.saveFailed", { error: String(e) }));
+        throw e;
+      }),
+  });
+
 export function SyncProvider_({ children }: { children: ReactNode }) {
-  const [jobs, setJobs] = useState<CloudSyncJob[]>([]);
-  const [loaded, setLoaded] = useState(false);
-
-  // Box などリフレッシュトークンがローテーションするプロバイダのために、
-  // 同期エンジンが新しいトークンを発行したら React 状態へ反映できるよう登録する。
-  // （updateJob 経由で永続化されるため、編集時に古いトークンで上書きするのを防ぐ）
-  const updateJobRef = useRef<(id: string, patch: Partial<CloudSyncJob>) => void>(() => {});
-
-  useEffect(() => {
-    invoke<CloudSyncJob[]>("load_sync_jobs")
-      .then(async (j) => {
-        if (!Array.isArray(j)) return;
-        // 旧データに無いフィールドはフォールバック（後方互換）。
-        const normalized = j.map((job) => ({
-          ...job,
-          syncMode: job.syncMode ?? "download",
-          deletePropagation: job.deletePropagation ?? false,
-          lastSyncedPaths: job.lastSyncedPaths ?? [],
-        }));
-        // キーチェーンから秘匿フィールドを補完。
-        const filled = await fillSecrets(normalized);
-        setJobs(filled);
-      })
-      .catch(() => {})
-      .finally(() => setLoaded(true));
-  }, []);
+  const { value: jobs, loaded, store } = useSharedStore(createStore);
+  useFollowStoredPaths(remapSyncJobs, store.edit);
 
   const addJob = useCallback((job: CloudSyncJob) => {
-    setJobs((prev) => { const next = [...prev, job]; persist(next); return next; });
-  }, []);
+    store.edit((prev) => (prev.some((j) => j.id === job.id) ? prev : [...prev, job]));
+  }, [store]);
 
   const updateJob = useCallback((id: string, patch: Partial<CloudSyncJob>) => {
-    setJobs((prev) => {
-      const next = prev.map((j) => (j.id === id ? { ...j, ...patch } : j));
-      persist(next);
-      return next;
-    });
-  }, []);
+    const shown = store.getSnapshot().value.find((j) => j.id === id);
+    if (!shown) return;
+    // 同期の結果とローテーションしたトークンは、他のウィンドウがすぐ使えるように待たずに書く
+    const now = "lastSyncedPaths" in patch || "lastSyncedAt" in patch || rotatesToken(shown, patch);
+    store.edit(patchJobEdit(shown, patch), { now });
+  }, [store]);
 
   // 同期エンジンへ updateJob を登録（ローテーションしたリフレッシュトークンの反映用）。
-  updateJobRef.current = updateJob;
   useEffect(() => {
-    setCredsUpdater((id, patch) => updateJobRef.current(id, patch));
+    setCredsUpdater(updateJob);
     return () => setCredsUpdater(null);
-  }, []);
+  }, [updateJob]);
 
   const moveJob = useCallback((id: string, targetId: string, before: boolean) => {
-    setJobs((prev) => {
+    store.edit((prev) => {
       if (id === targetId) return prev;
       const from = prev.findIndex((j) => j.id === id);
       if (from < 0 || !prev.some((j) => j.id === targetId)) return prev;
@@ -343,20 +240,11 @@ export function SyncProvider_({ children }: { children: ReactNode }) {
       const [moved] = next.splice(from, 1);
       const at = next.findIndex((j) => j.id === targetId) + (before ? 0 : 1);
       next.splice(at, 0, moved);
-      persist(next);
       return next;
     });
-  }, []);
+  }, [store]);
 
-  const removeJob = useCallback((id: string) => {
-    setJobs((prev) => {
-      const removed = prev.find((j) => j.id === id);
-      if (removed) deleteSecrets(removed).catch(() => {});
-      const next = prev.filter((j) => j.id !== id);
-      persist(next);
-      return next;
-    });
-  }, []);
+  const removeJob = useCallback((id: string) => store.edit(removeJobEdit(id)), [store]);
 
   return (
     <SyncContext.Provider value={{ jobs, loaded, addJob, updateJob, removeJob, moveJob }}>

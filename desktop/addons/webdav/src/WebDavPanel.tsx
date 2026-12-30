@@ -1,6 +1,6 @@
 import { useState, useCallback } from "react";
 import type { WebDavConn, WebDavEntry } from "./types";
-import { webdavListDir, webdavDownload, webdavUpload, webdavDelete, webdavMkdir } from "./invoke";
+import { webdavListDir, webdavDownload, webdavUpload, webdavDelete, webdavMkdir, dialogOpen } from "./invoke";
 
 type AddonProps = {
   paneId?: string;
@@ -62,6 +62,9 @@ export default function WebDavPanel({ currentPath }: AddonProps) {
   const [currentUrl, setCurrentUrl] = useState("");  // full WebDAV URL of current dir
   const [entries, setEntries] = useState<WebDavEntry[]>([]);
   const [selected, setSelected] = useState<Set<string>>(new Set());
+  // 削除の確認中の選択。選択が変わると一致しなくなり、確認は取り下げられる。
+  // window.confirm は Tauri では待たずに先へ進むので使わない。
+  const [deleteAsk, setDeleteAsk] = useState<typeof selected | null>(null);
   const [newDirName, setNewDirName] = useState("");
   const [showNewDir, setShowNewDir] = useState(false);
 
@@ -173,7 +176,7 @@ export default function WebDavPanel({ currentPath }: AddonProps) {
 
   const upload = async () => {
     if (!activeConn || !currentPath) { setMessage("ローカルパスが取得できません"); return; }
-    const localPath = window.prompt("アップロードするローカルファイルのフルパスを入力してください:");
+    const localPath = await dialogOpen({ title: "アップロードするファイルを選択" });
     if (!localPath) return;
     const filename = localPath.replace(/\\/g, "/").split("/").pop() ?? "file";
     const origin = new URL(activeConn.baseUrl).origin;
@@ -193,8 +196,8 @@ export default function WebDavPanel({ currentPath }: AddonProps) {
   };
 
   const deleteSelected = async () => {
+    setDeleteAsk(null);
     if (!activeConn || selected.size === 0) return;
-    if (!window.confirm(`${selected.size} 件を削除しますか？`)) return;
     const origin = new URL(activeConn.baseUrl).origin;
     setStatus("transferring");
     setMessage("削除中...");
@@ -418,10 +421,17 @@ export default function WebDavPanel({ currentPath }: AddonProps) {
               <button onClick={upload} disabled={status === "transferring"} style={btn("secondary", status === "transferring")}>
                 ↑ アップロード
               </button>
-              <button onClick={deleteSelected} disabled={selected.size === 0 || status === "transferring"} style={btn("danger", selected.size === 0 || status === "transferring")}>
+              <button onClick={() => setDeleteAsk(selected)} disabled={selected.size === 0 || status === "transferring"} style={btn("danger", selected.size === 0 || status === "transferring")}>
                 削除 {selected.size > 0 ? `(${selected.size})` : ""}
               </button>
             </div>
+            {deleteAsk === selected && selected.size > 0 && (
+              <div role="alertdialog" style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap", padding: "4px 8px", color: "#fca5a5" }}>
+                <span>選択した {selected.size} 件を削除しますか？</span>
+                <button autoFocus onClick={() => setDeleteAsk(null)} style={btn("secondary")}>キャンセル</button>
+                <button onClick={deleteSelected} disabled={status === "transferring"} style={btn("danger", status === "transferring")}>削除する</button>
+              </div>
+            )}
 
             {/* ステータス */}
             {message && (

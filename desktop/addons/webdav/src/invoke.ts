@@ -53,3 +53,18 @@ export async function webdavMkdir(
 ): Promise<void> {
   await getInvoke()("webdav_mkdir", { url, username, password });
 }
+
+export async function dialogOpen(options?: {
+  title?: string;
+  defaultPath?: string;
+  filters?: Array<{ name: string; extensions: string[] }>;
+}): Promise<string | null> {
+  const result = await getInvoke()("plugin:dialog|open", {
+    multiple: false,
+    directory: false,
+    title: options?.title ?? null,
+    defaultPath: options?.defaultPath ?? null,
+    filters: options?.filters ?? null,
+  });
+  return result as string | null;
+}

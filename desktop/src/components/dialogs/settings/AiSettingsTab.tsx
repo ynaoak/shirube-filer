@@ -1,3 +1,4 @@
+import { confirmDialog } from "../../../lib/confirmDialog";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { invoke } from "@tauri-apps/api/core";
@@ -56,14 +57,16 @@ export default function AiSettingsTab() {
     return <div className="flex-1 p-6 text-xs" style={{ color: "var(--kf-text-muted)" }}>{error ?? ""}</div>;
   }
 
-  const toggleEnabled = () => {
-    if (!settings.mcpEnabled && !window.confirm(t("settings.aiEnableConfirm"))) return;
-    void update((cur) => ({ ...cur, mcpEnabled: !cur.mcpEnabled }));
+  const toggleEnabled = async () => {
+    const enable = !settings.mcpEnabled;
+    if (enable && !(await confirmDialog({ message: t("settings.aiEnableConfirm") }))) return;
+    void update((cur) => ({ ...cur, mcpEnabled: enable }));
   };
 
-  const toggleAllowContent = () => {
-    if (!settings.mcpAllowContent && !window.confirm(t("settings.aiContentConfirm"))) return;
-    void update((cur) => ({ ...cur, mcpAllowContent: !cur.mcpAllowContent }));
+  const toggleAllowContent = async () => {
+    const allow = !settings.mcpAllowContent;
+    if (allow && !(await confirmDialog({ message: t("settings.aiContentConfirm") }))) return;
+    void update((cur) => ({ ...cur, mcpAllowContent: allow }));
   };
 
   const addFolder = (path: string) => {

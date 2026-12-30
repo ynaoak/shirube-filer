@@ -14,6 +14,7 @@ import {
 } from "../../lib/tearoff";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import Icon from "../common/Icon";
+import KindIcon from "../fileList/KindIcon";
 import TerminalIcon from "../viewers/TerminalIcon";
 import { HAS_TERMINAL } from "../../buildConfig";
 
@@ -322,9 +323,19 @@ export default function TabBar({
                   {isPinned && <Icon name="push_pin" size={14} style={{ opacity: 0.8 }} />}
                   {tab.paneType === "terminal" ? (
                     <TerminalIcon size={18} />
-                  ) : (
+                  ) : tab.paneType === "trash" ? (
                     <Icon
-                      name={tab.paneType === "trash" ? "delete" : "folder_open"}
+                      name="delete"
+                      size={18}
+                      style={{
+                        color: isActive ? "var(--kf-accent)" : "var(--kf-text-secondary)",
+                        opacity: 1,
+                      }}
+                    />
+                  ) : (
+                    <KindIcon
+                      kind="folder"
+                      name="folder_open"
                       size={18}
                       style={{
                         color: isActive ? "var(--kf-accent)" : "var(--kf-text-secondary)",

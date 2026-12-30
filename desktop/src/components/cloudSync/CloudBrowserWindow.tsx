@@ -1,3 +1,4 @@
+import { confirmDialog } from "../../lib/confirmDialog";
 import { useState, useCallback, useEffect, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
@@ -140,7 +141,7 @@ export default function CloudBrowserWindow({ jobId }: { jobId: string }) {
     if (!j || !diff) return;
     const count = diff.filter((d) => d.direction === "download").length;
     if (count === 0) { showToast(t("cloudSync.noDownload")); return; }
-    if (!window.confirm(t("cloudSync.confirmDownload", { count }))) return;
+    if (!(await confirmDialog({ message: t("cloudSync.confirmDownload", { count }) }))) return;
     patchState({ busy: "transfer", progress: t("cloudSync.downloading"), errorLines: [] });
     const res = await downloadSync(j, diff, (name, done, total) =>
       patchState({ progress: `${done + 1}/${total}: ${name}` }),
@@ -156,7 +157,7 @@ export default function CloudBrowserWindow({ jobId }: { jobId: string }) {
     if (!j || !diff) return;
     const count = diff.filter((d) => d.direction === "upload").length;
     if (count === 0) { showToast(t("cloudSync.noUpload")); return; }
-    if (!window.confirm(t("cloudSync.confirmUpload", { count }))) return;
+    if (!(await confirmDialog({ message: t("cloudSync.confirmUpload", { count }) }))) return;
     patchState({ busy: "transfer", progress: t("cloudSync.uploading"), errorLines: [] });
     const res = await uploadSync(j, diff, (name, done, total) =>
       patchState({ progress: `${done + 1}/${total}: ${name}` }),
